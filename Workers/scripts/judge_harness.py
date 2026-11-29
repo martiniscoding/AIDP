@@ -273,6 +273,16 @@ def record_facts() -> None:
                 "verdict": raw.get("verdict"),
                 "contrary_practice": raw.get("contrary_practice"),
                 "recorded_exception": raw.get("recorded_exception"),
+                # Every quote in full, which is the one thing a refusal cannot
+                # be diagnosed without. The finding keeps `quote[:60]` and the
+                # rest goes to a container log that dies with the container, so
+                # the first attempt at this cost a cycle and still could not say
+                # which part of a quote failed.
+                "evidence": [
+                    {"quote": str(e.get("quote") or ""), "page": e.get("page")}
+                    for e in (raw.get("evidence") or [])
+                    if isinstance(e, dict)
+                ],
             }
         )
         return raw
