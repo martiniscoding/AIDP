@@ -43,6 +43,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
       label: "Operator",
       items: [
         { href: "/admin", label: "Companies", icon: "companies" },
+        { href: "/admin/mail", label: "Mail", icon: "mail" },
         ...(hasWorkspace
           ? [{ href: "/dashboard", label: "My workspace", icon: "home" as const }]
           : []),

@@ -1,7 +1,6 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { after } from "next/server";
 import { NoAccess, requireAccess } from "@/lib/access/gate";
 import {
   RequestRefused,
@@ -13,7 +12,6 @@ import {
   type UpdateInput,
 } from "@/lib/ingest/requests";
 import { advanceSubmitted } from "@/lib/ingest/requests";
-import { drain } from "@/lib/notifications/drain";
 import {
   ReadingRefused,
   acceptProposals,
@@ -93,20 +91,12 @@ export async function submit(id: string): Promise<RequestResult> {
     const { reference } = await submitRequest(access, id);
     await advanceSubmitted({ organisationId: access.organisation.id });
 
-    // The outbox, emptied after the response rather than inside it. Submitting
-    // must not wait on a mail provider, and the person has already been told
-    // their request is in. A pass takes everything that is due, not only what
-    // this submission wrote, so it also carries off anything an earlier
-    // attempt left behind — see /api/internal/send-notifications.
-    after(async () => {
-      try {
-        await drain();
-      } catch {
-        // A message that did not leave is still in the outbox, and the next
-        // pass will find it. Nothing here is worth failing a submission over.
-      }
-    });
-
+    // Nothing here sends the mail this submission just owed. The row is in the
+    // outbox and the mail worker carries it off within a second or two —
+    // see Workers/aidp/stages/mail.py. Submitting must not wait on a provider,
+    // and more to the point it must not be the only thing that empties the
+    // outbox: that is what left a message enqueued on a quiet Friday sitting
+    // there until somebody happened to open a page.
     revalidatePath(`/dashboard/requests/${id}`);
     return {
       ok: true,

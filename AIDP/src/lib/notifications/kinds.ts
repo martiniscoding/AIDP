@@ -1,5 +1,6 @@
 import type { Composed } from "./mailer";
 import { assessmentFailedMail } from "./templates/assessment-failed";
+import { decisionRecordedMail } from "./templates/decision-recorded";
 import { readyToAssessMail } from "./templates/ready-to-assess";
 import { reportReadyMail } from "./templates/report-ready";
 import { reviewRequestedMail } from "./templates/review-requested";
@@ -42,6 +43,9 @@ export const KINDS = [
   "assessment_failed",
   /** To the architects, when a report is waiting on a decision. */
   "review_requested",
+  /** To the requestor, when an architect has ruled. The end of the workflow,
+   *  and the message `report_ready` promises in its closing line. */
+  "decision_recorded",
 ] as const;
 export type Kind = (typeof KINDS)[number];
 
@@ -131,7 +135,10 @@ export function render(kind: string, payload: unknown): Composed {
         recipientName: optional(payload, "recipientName"),
         reference: required(payload, "reference", kind),
         title: required(payload, "title", kind),
-        summary: required(payload, "summary", kind),
+        // Optional, and that is the whole point: the counts come from a second
+        // query that can fail, and a report-ready mail missing its summary is
+        // worth incomparably more than no mail at all — see notifyReportReady.
+        summary: optional(payload, "summary"),
         unsettled: count(payload, "unsettled"),
         url: required(payload, "url", kind),
       });
@@ -154,9 +161,28 @@ export function render(kind: string, payload: unknown): Composed {
         reference: required(payload, "reference", kind),
         title: required(payload, "title", kind),
         requestedByName: optional(payload, "requestedByName"),
-        summary: required(payload, "summary", kind),
-        headline: required(payload, "headline", kind),
-        because: required(payload, "because", kind),
+        // All three come from `routingFor`, which can answer nothing. The
+        // template drops what it was not given; an architect who is told a
+        // report needs them can read it, and one who is told nothing cannot.
+        summary: optional(payload, "summary"),
+        headline: optional(payload, "headline"),
+        because: optional(payload, "because"),
+        url: required(payload, "url", kind),
+      });
+
+    case "decision_recorded":
+      return decisionRecordedMail({
+        recipientName: optional(payload, "recipientName"),
+        reference: required(payload, "reference", kind),
+        title: required(payload, "title", kind),
+        decisionLabel: required(payload, "decisionLabel", kind),
+        decisionPast: required(payload, "decisionPast", kind),
+        commitment: required(payload, "commitment", kind),
+        // An approval can stand on the report alone — `requiresNote` is false
+        // for exactly one outcome — so a blank reason is a real state here and
+        // not a missing field.
+        reason: optional(payload, "reason"),
+        decidedByName: optional(payload, "decidedByName"),
         url: required(payload, "url", kind),
       });
 

@@ -1,7 +1,7 @@
 # AIDP workers
 
-Python workers for the ingestion pipeline. One image, four possible roles —
-`STAGE` picks the loop at startup.
+Python workers. One image, five possible roles — `STAGE` picks the loop at
+startup.
 
 ```
 upload → parse → chunk → embed → (assessed documents only) → analyse
@@ -10,6 +10,10 @@ upload → parse → chunk → embed → (assessed documents only) → analyse
 A `reference` document — a customer's standards — stops after embed. A document
 uploaded as `assessed` continues into analyse, which fires every clause in the
 framework at it and records a verdict per clause.
+
+The fifth is `mail`, which is not part of that pipeline. It drains the app's
+`notification` outbox: a different table, no document, no model calls, and its
+own loop. See [Mail](#mail).
 
 ## Layout
 
@@ -33,8 +37,10 @@ aidp/
     tables.py     header-bound cells; empty cells preserved
     figures.py    embedded rasters and clustered vector drawings
     retrieval.py  hybrid search, scoped to one document
+  mailbox.py      claiming and settling rows in the app's `notification` table
   stages/
     parse.py chunk.py embed.py analyse.py
+    mail.py       the outbox, not the pipeline
 ```
 
 ## Running
@@ -56,6 +62,45 @@ Or run a single worker directly:
 ```bash
 STAGE=parse python -m aidp
 ```
+
+## Mail
+
+`STAGE=mail` empties the app's notification outbox. It is the only thing that
+sends the platform's mail, so it has to be running:
+
+```bash
+docker compose up -d mail
+```
+
+It needs `RESEND_API_KEY` and `MAIL_FROM` in `.env` and refuses to start without
+them — a mail container quietly unable to send looks exactly like one with
+nothing to do, and the first sign of it is a customer saying they never heard
+anything. For local work with no provider, `MAIL_CONSOLE=on` prints each message
+instead of sending it. A container keeps the environment it was created with, so
+after changing either value: `docker compose up -d --force-recreate mail`.
+
+**It holds no templates.** A row arrives with its subject, HTML and plaintext
+already composed by the app at the moment the news happened, so nothing here
+knows what a `report_ready` is and nothing here escapes HTML. A change to the
+wording of any message is a change in TypeScript that this stage never sees.
+The alternative — six templates and an HTML escaper reimplemented in Python —
+would be the same words in two languages, drifting, with the escaping duplicated.
+
+**It refuses addresses that cannot exist.** `nobody@example.test`,
+`root@localhost`, anything under the domains RFC 2606 reserves: these are
+recorded `skipped` and never handed to the provider. A guaranteed bounce is
+charged against the sending domain's reputation, which makes real mail to real
+customers likelier to be filtered — so the send that is known in advance to fail
+is not attempted.
+
+A failed send is retried with `min(3600, 30 * 2^(attempts-1))` seconds of
+backoff and dead-letters at the row's `maxAttempts`, which the app defaults to
+8 — a little over an hour of outage. A 4xx other than 429 is dead on the first
+attempt: an unverified sending domain does not improve with waiting.
+
+Checks: `python tests/test_mail.py` (no database, no network) and
+`python scripts/verify_mailbox.py` (the real table, scoped to a throwaway
+organisation).
 
 ## Smoke test
 

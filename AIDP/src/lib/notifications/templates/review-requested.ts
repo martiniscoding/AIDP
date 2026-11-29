@@ -51,7 +51,12 @@ export function reviewRequestedMail(input: ReviewRequestedInput): Composed {
   const reference = input.reference.trim() || "A request";
   const title = input.title.trim() || "Untitled request";
   const from = input.requestedByName.trim() || "someone in your organisation";
-  const subject = `${reference} needs a decision — ${input.summary}`;
+  const summary = input.summary.trim();
+  const headline = input.headline.trim();
+  const because = input.because.trim();
+  const subject = summary
+    ? `${reference} needs a decision — ${summary}`
+    : `${reference} needs a decision`;
   const hello = greeting(input.recipientName);
 
   const text = [
@@ -62,11 +67,11 @@ export function reviewRequestedMail(input: ReviewRequestedInput): Composed {
     `  Reference: ${reference}`,
     `  Title:     ${title}`,
     `  Raised by: ${from}`,
-    `  Found:     ${input.summary}`,
+    ...(summary ? [`  Found:     ${summary}`] : []),
     "",
-    `The engine suggests: ${input.headline}`,
-    `Because: ${input.because}`,
-    "",
+    ...(headline ? [`The engine suggests: ${headline}`] : []),
+    ...(because ? [`Because: ${because}`] : []),
+    ...(headline || because ? [""] : []),
     "Read the report and record the decision here:",
     "",
     input.url,
@@ -78,7 +83,9 @@ export function reviewRequestedMail(input: ReviewRequestedInput): Composed {
   ].join("\n");
 
   const html = shell({
-    preheader: `${reference} from ${from}: ${input.summary}.`,
+    preheader: summary
+      ? `${reference} from ${from}: ${summary}.`
+      : `${reference} from ${from} has been assessed and needs a decision.`,
     title: subject,
     heading: "A report needs your decision",
     body: [
@@ -88,15 +95,16 @@ export function reviewRequestedMail(input: ReviewRequestedInput): Composed {
         ["Reference", reference],
         ["Title", title],
         ["Raised by", from],
-        ["Found", input.summary],
+        ...(summary ? ([["Found", summary]] as [string, string][]) : []),
       ]),
-      para(`The engine suggests: ${input.headline}`),
-      note(input.because),
+      ...(headline ? [para(`The engine suggests: ${headline}`)] : []),
+      ...(because ? [note(because)] : []),
       button(input.url, "Read the report"),
       urlFallback(input.url),
     ].join("\n"),
-    footer:
-      "That suggestion is the brief's Step 5 rule applied to the findings. The decision is yours.",
+    footer: headline
+      ? "That suggestion is the brief's Step 5 rule applied to the findings. The decision is yours."
+      : "The decision is yours. Open the report to see what was found.",
   });
 
   return { subject, html, text };

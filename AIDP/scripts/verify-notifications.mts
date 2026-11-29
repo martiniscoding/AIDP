@@ -1,9 +1,8 @@
 /**
- * The notification outbox: what it guarantees, checked against the real
- * database.
+ * The notification outbox: what goes into it, and who is owed a row.
  *
- * Six properties, each one a decision the rest of the notification work will
- * lean on:
+ * Four properties, each one a decision the rest of the notification work leans
+ * on:
  *
  *  1. **One message per piece of news, however often it is announced.** The
  *     screens repair their own state as they render, so the code that notices
@@ -11,36 +10,47 @@
  *     index on `dedupeKey` one submission would mean an email per page view.
  *     This is the property most likely to be broken by a later change and the
  *     one with the worst failure mode, so it is checked first and hardest.
- *  2. A recipient with no address is recorded as `skipped`, not dropped. Every
- *     recipient in this schema is `onDelete: SetNull`, so this is a real state
- *     and an audit trail that omitted it would quietly disagree with events.
- *  3. A sent message keeps the provider's id, because Resend's own logs expire
- *     long before the retention the brief asks for.
- *  4. A message that cannot be *sent* is retried with backoff; a message that
- *     cannot be *written* is dead at once. Spending five attempts on a payload
- *     that will never grow the field it is missing wastes the budget that
- *     exists for real outages.
- *  5. An unconfigured provider leaves rows queued rather than burning their
- *     attempts. A missing environment variable must not dead-letter a day of
- *     mail.
- *  6. Claiming is exclusive. Two drainers overlap routinely — an `after()` and
- *     a timer — and must take different work, never the same work twice.
+ *  2. **A row carries the finished message**, not the ingredients for one.
+ *     That is what lets the outbox be emptied by something that is not this
+ *     app: the mail worker holds no templates. It is also the record an audit
+ *     wants — what was sent, rather than what today's templates would make of
+ *     the inputs.
+ *  3. A recipient with no address is recorded as `skipped`, not dropped, and a
+ *     message that cannot be composed is recorded as `dead`, not thrown away.
+ *     Every recipient in this schema is `onDelete: SetNull` and every caller
+ *     in events.ts swallows exceptions, so both are real states and an audit
+ *     trail that omitted either would quietly disagree with events.
+ *  4. The right people are told. The requestor for their own submission;
+ *     everybody who may decide, minus the requestor, when a report needs one.
+ *
+ * ## What is no longer here
+ *
+ * Sending. Leasing, backoff, dead-lettering and two senders not sending one
+ * message twice were checked here when src/lib/notifications/drain.ts existed.
+ * The sending is now Workers/aidp/stages/mail.py, and those checks went with
+ * it — see Workers/tests/test_mail.py (no database, no network) and
+ * Workers/scripts/verify_mailbox.py (the real table).
+ *
+ * ## It shares an outbox with a live sender
  *
  * Everything is created inside a throwaway organisation and removed at the end,
- * and **every drain is scoped to it**: an unscoped drain covers every
- * customer's pending mail, so a test that forgot the scope would mark real
- * unsent messages as sent. Nothing here reaches a mail provider — the mailer is
- * a fake that counts what it was handed.
+ * but the `notification` table is the real one and the mail worker drains it
+ * globally — it has no organisation scope, deliberately. So the rows whose
+ * *state* is asserted here are written on the portal channel, which nothing
+ * delivers; see the note on `news`.
+ *
+ * Nothing here reaches a mail provider. Nothing here sends, every address is
+ * under a domain RFC 2606 reserves so that it can never exist, and the sender
+ * refuses those outright — see `unroutable` in Workers/aidp/stages/mail.py.
  *
  * Run with:  npx tsx --env-file=.env.local scripts/verify-notifications.mts
- * Requires the 20261118180000_notification_outbox migration (npm run db:migrate).
+ * Requires the 20261129120000_notification_composed migration (npm run db:migrate).
  */
-import { randomUUID } from "node:crypto";
 import { prisma } from "../src/lib/prisma";
-import type { Mail, Mailer, Sent } from "../src/lib/notifications/mailer";
 import { dedupeKeyFor, enqueue } from "../src/lib/notifications/enqueue";
-import { drain } from "../src/lib/notifications/drain";
 import { PayloadIncomplete, UnknownKind, isKind, render } from "../src/lib/notifications/kinds";
+import { mailHealth } from "../src/lib/access/mail-health";
+import { record } from "../src/lib/ingest/outcomes";
 import {
   notifyAssessmentFailed,
   notifyReadyToAssess,
@@ -62,22 +72,6 @@ const ok = (name: string, condition: boolean, extra = "") => {
     console.log(`  FAIL ${name} ${extra}`);
   }
 };
-
-/** Counts what it was handed; never touches a network. */
-class FakeMailer implements Mailer {
-  readonly sent: Mail[] = [];
-  constructor(private readonly behaviour: "send" | "refuse" = "send") {}
-  async send(mail: Mail): Promise<Sent> {
-    if (this.behaviour === "refuse") throw new Error("the provider said no");
-    this.sent.push(mail);
-    return { id: `prov_${this.sent.length}` };
-  }
-}
-
-const setNodeEnv = (value: string) => {
-  (process.env as Record<string, string | undefined>).NODE_ENV = value;
-};
-const originalNodeEnv = process.env.NODE_ENV;
 
 // ---------------------------------------------------------------------------
 console.log("\nThe key that stops a hundred enqueues becoming a hundred emails");
@@ -195,6 +189,16 @@ const everyKind: [string, Record<string, unknown>][] = [
       requestedByName: "Nitin",
     },
   ],
+  [
+    "decision_recorded",
+    {
+      decisionLabel: "Revise & resubmit",
+      decisionPast: "sent back for revision",
+      commitment: "The author must address what you write below and resubmit.",
+      reason: "The data store is not in the approved list.",
+      decidedByName: "Asha",
+    },
+  ],
 ];
 
 for (const [kind, extra] of everyKind) {
@@ -218,6 +222,76 @@ for (const [kind, extra] of everyKind) {
     written.text.split("\n").includes("https://aidp.example/dashboard/requests/abc?x=1&y=2"),
   );
 }
+
+// ---------------------------------------------------------------------------
+console.log("\nA report whose counts could not be worked out still gets a message");
+
+// `routingFor` runs a second query that can fail, and this used to make both
+// report messages be skipped entirely. The request has already moved to
+// `reported` by then and nothing sweeps it again, so "skipped" meant "never" —
+// the requestor was never told their report existed. The counts are now
+// dropped from the message instead of the message being dropped.
+const countless = render("report_ready", {
+  reference: "AR-0077",
+  title: "A thing",
+  url: "https://aidp.example/r",
+  recipientName: "Nitin",
+  summary: "",
+});
+ok("it is still written", Boolean(countless.subject) && Boolean(countless.text));
+ok("and still says the report is ready", countless.subject.includes("ready"), countless.subject);
+ok("without claiming a count it does not have", !countless.text.includes("Found:"), countless.text);
+
+const unrouted = render("review_requested", {
+  reference: "AR-0077",
+  title: "A thing",
+  url: "https://aidp.example/r",
+  recipientName: "Asha",
+  summary: "",
+  headline: "",
+  because: "",
+});
+ok("the architect is still asked", unrouted.subject.includes("needs a decision"), unrouted.subject);
+ok("with no dangling summary in the subject", !unrouted.subject.trim().endsWith("—"), unrouted.subject);
+ok(
+  "and no recommendation attributed to an engine that made none",
+  !unrouted.text.includes("The engine suggests:"),
+  unrouted.text,
+);
+
+// ---------------------------------------------------------------------------
+console.log("\nThe decision message says what was decided and why");
+
+const decided = render("decision_recorded", {
+  reference: "AR-0077",
+  title: "A thing",
+  url: "https://aidp.example/r",
+  recipientName: "Nitin",
+  decisionLabel: "Reject",
+  decisionPast: "rejected",
+  commitment: "This design is refused on the findings you cite.",
+  reason: "It stores cardholder data outside the approved boundary.",
+  decidedByName: "Asha",
+});
+ok("the subject says what happened", decided.subject.includes("rejected"), decided.subject);
+ok("not what to do", !decided.subject.includes("Reject "), decided.subject);
+ok("the reason travels with it", decided.text.includes("cardholder data"), decided.text);
+ok("so does who decided", decided.text.includes("Asha"), decided.text);
+ok("and what the decision binds", decided.text.includes("refused on the findings"), decided.text);
+
+const approved = render("decision_recorded", {
+  reference: "AR-0078",
+  title: "A thing",
+  url: "https://aidp.example/r",
+  recipientName: "Nitin",
+  decisionLabel: "Approve",
+  decisionPast: "approved",
+  commitment: "This design may proceed as submitted.",
+  decidedByName: "Asha",
+});
+// Only an approval may be recorded without a note — see `requiresNote`.
+ok("an approval with no note is still a message", Boolean(approved.text), approved.text);
+ok("and does not invent one", !approved.text.includes("They wrote:"), approved.text);
 
 // A failure with no recorded reason must still produce a message — that is the
 // case this kind exists for.
@@ -297,10 +371,6 @@ const user = await prisma.user.create({
   },
 });
 
-/** Scoped to this org on every call — see the note at the top. */
-const drainHere = (mailer: Mailer, limit?: number) =>
-  drain({ mailer, organisationId: org.id, limit });
-
 const rowsHere = () =>
   prisma.notification.findMany({ where: { organisationId: org.id }, orderBy: { createdAt: "asc" } });
 
@@ -308,10 +378,24 @@ try {
   // -------------------------------------------------------------------------
   console.log("\nEnqueuing is idempotent");
 
+  // On the portal channel, and that is not incidental.
+  //
+  // The mail worker claims `channel = 'email'`, globally and continuously —
+  // there is no `organisationId` scope on it the way there was on the drainer
+  // this replaced, because a sender that only emptied part of the outbox would
+  // be the bug it exists to prevent. So a row this script leaves queued on the
+  // email channel gets picked up by whatever is running, and the assertions
+  // below about what state a row is *in* would be racing it.
+  //
+  // Nothing delivers the portal channel yet, so these rows are inert: they are
+  // written exactly as an email row is — same key, same composition, same
+  // states — and nobody carries them off mid-assertion. What this section
+  // checks is what `enqueue` writes, and that is the same on either channel.
   const news = {
     organisationId: org.id,
     requestId: "req-1",
     kind: "submission_received" as const,
+    channel: "portal" as const,
     recipients: [{ email: "someone@example.test", userId: user.id, name: "Someone" }],
     payload: { reference: "AR-0001", title: "A thing", url: "https://aidp.example/x" },
   };
@@ -333,6 +417,70 @@ try {
   ok("it has a correlation id", Boolean(queued.correlationId));
 
   // -------------------------------------------------------------------------
+  console.log("\nThe row carries the message, not the ingredients for one");
+
+  // This is what lets the outbox be emptied by something that is not this app.
+  // Workers/aidp/stages/mail.py reads these three columns and holds no
+  // template, no escaper and no idea what a "submission_received" is.
+  ok("the subject is written at enqueue", queued.subject.includes("AR-0001"), queued.subject);
+  ok("so is the HTML", queued.html.includes("<"), queued.html.slice(0, 40));
+  ok("and the plaintext", queued.text.includes("AR-0001"), queued.text.slice(0, 40));
+  ok(
+    "the plaintext carries the bare link on its own line, for a gateway that rewrites anchors",
+    queued.text.split("\n").includes("https://aidp.example/x"),
+  );
+
+  // -------------------------------------------------------------------------
+  console.log("\nA message that cannot be composed is kept, not lost");
+
+  // The callers in events.ts swallow everything — they run from sweeps with
+  // nowhere to report to — so a throw here would be a notification that
+  // vanished. The row is the only trace there would be.
+  await enqueue({
+    ...news,
+    requestId: "req-thin",
+    payload: { reference: "AR-0002" }, // no title, no url
+  });
+  const thin = (await rowsHere()).find((row) => row.requestId === "req-thin");
+  ok("the row exists", Boolean(thin));
+  ok("and is dead on arrival", thin?.state === "dead", thin?.state ?? "");
+  ok("naming the field it wanted", thin?.lastError?.includes("title") ?? false, thin?.lastError ?? "");
+  ok("with nothing to send", thin?.subject === "", thin?.subject ?? "");
+
+  await enqueue({
+    ...news,
+    requestId: "req-odd",
+    kind: "submission_eaten" as never,
+  });
+  const odd = (await rowsHere()).find((row) => row.requestId === "req-odd");
+  ok("an unknown kind is dead too", odd?.state === "dead", odd?.state ?? "");
+  ok("and says so", odd?.lastError?.includes("No template") ?? false, odd?.lastError ?? "");
+
+  // -------------------------------------------------------------------------
+  console.log("\nOne piece of news, addressed to each person by their own name");
+
+  await enqueue({
+    ...news,
+    requestId: "req-two",
+    recipients: [
+      { email: "a@example.test", userId: "u-a", name: "Asha" },
+      { email: "b@example.test", userId: "u-b", name: "Bilal" },
+    ],
+  });
+  const two = (await rowsHere()).filter((row) => row.requestId === "req-two");
+  ok("both are written", two.length === 2, `got ${two.length}`);
+  ok(
+    "each greeted as themselves",
+    Boolean(two.find((r) => r.toEmail === "a@example.test")?.text.includes("Asha")) &&
+      Boolean(two.find((r) => r.toEmail === "b@example.test")?.text.includes("Bilal")),
+    two.map((r) => r.text.split("\n")[0]).join(" | "),
+  );
+
+  // Removed again: this section is about what enqueue writes for two people,
+  // and leaving the rows behind would have the later counts disagree.
+  await prisma.notification.deleteMany({ where: { organisationId: org.id, requestId: "req-two" } });
+
+  // -------------------------------------------------------------------------
   console.log("\nA recipient with no address is recorded, not dropped");
 
   await enqueue({
@@ -346,138 +494,21 @@ try {
   ok("with the reason", Boolean(unaddressed?.lastError));
 
   // -------------------------------------------------------------------------
-  console.log("\nDraining sends, once");
-
-  const good = new FakeMailer();
-  const sentResult = await drainHere(good);
-  ok("one message was claimed", sentResult.claimed === 1, JSON.stringify(sentResult));
-  ok("and sent", sentResult.sent === 1, JSON.stringify(sentResult));
-  ok("the skipped row was not claimed", sentResult.skipped === 0, JSON.stringify(sentResult));
-  ok("the mailer got exactly one message", good.sent.length === 1);
-  ok("addressed to the recipient", good.sent[0]?.to === "someone@example.test");
-  ok("with the reference in the subject", good.sent[0]?.subject.includes("AR-0001") ?? false);
-
-  const afterSend = (await rowsHere()).find((row) => row.requestId === "req-1")!;
-  ok("the row is marked sent", afterSend.state === "sent", afterSend.state);
-  ok("it keeps the provider's id", afterSend.providerId === "prov_1", String(afterSend.providerId));
-  ok("it records when", afterSend.sentAt !== null);
-  ok("and releases its lease", afterSend.leaseOwner === null && afterSend.leaseUntil === null);
-
-  const secondPass = await drainHere(new FakeMailer());
-  ok("a second drain finds nothing to do", secondPass.claimed === 0, JSON.stringify(secondPass));
-
-  // Re-enqueuing the same news after it was sent must still not resend it.
-  const afterSent = await enqueue(news);
-  ok("and re-announcing it writes nothing", afterSent.created === 0, JSON.stringify(afterSent));
-
-  // -------------------------------------------------------------------------
-  console.log("\nA provider failure is retried with backoff");
-
-  await enqueue({ ...news, requestId: "req-3" });
-  const refusing = new FakeMailer("refuse");
-  const failed = await drainHere(refusing);
-  ok("it is counted as retrying", failed.retrying === 1, JSON.stringify(failed));
-  ok("not as dead", failed.dead === 0, JSON.stringify(failed));
-
-  const retried = (await rowsHere()).find((row) => row.requestId === "req-3")!;
-  ok("the row goes back to queued", retried.state === "queued", retried.state);
-  ok("its attempt is counted", retried.attempts === 1, String(retried.attempts));
-  ok("it records what went wrong", retried.lastError?.includes("the provider said no") ?? false);
-  ok("and it is not due yet", retried.runAfter.getTime() > Date.now(), retried.runAfter.toISOString());
-
-  const notYetDue = await drainHere(new FakeMailer());
-  ok("so a drain now leaves it alone", notYetDue.claimed === 0, JSON.stringify(notYetDue));
-
-  // -------------------------------------------------------------------------
-  console.log("\nAnd dead-letters when the attempts run out");
-
-  await prisma.notification.update({
-    where: { id: retried.id },
-    data: { attempts: 4, maxAttempts: 5, runAfter: new Date(Date.now() - 1000) },
-  });
-  const exhausted = await drainHere(new FakeMailer("refuse"));
-  ok("the last attempt is counted as dead", exhausted.dead === 1, JSON.stringify(exhausted));
-
-  const dead = (await rowsHere()).find((row) => row.requestId === "req-3")!;
-  ok("the row is dead", dead.state === "dead", dead.state);
-  ok("at its attempt ceiling", dead.attempts === 5, String(dead.attempts));
-
-  const pastDead = await drainHere(new FakeMailer());
-  ok("and is never picked up again", pastDead.claimed === 0, JSON.stringify(pastDead));
-
-  // -------------------------------------------------------------------------
-  console.log("\nA message that cannot be written is dead at once");
-
-  await prisma.notification.create({
-    data: {
-      organisationId: org.id,
-      requestId: "req-4",
-      kind: "submission_eaten",
-      dedupeKey: `${TAG}:unknown-kind`,
-      payload: {},
-      toEmail: "someone@example.test",
-      correlationId: randomUUID(),
-    },
-  });
-  await prisma.notification.create({
-    data: {
-      organisationId: org.id,
-      requestId: "req-5",
-      kind: "submission_received",
-      dedupeKey: `${TAG}:thin-payload`,
-      payload: { reference: "AR-0009" },
-      toEmail: "someone@example.test",
-      correlationId: randomUUID(),
-    },
-  });
-
-  const unwritable = await drainHere(new FakeMailer());
-  ok("both are dead on the first pass", unwritable.dead === 2, JSON.stringify(unwritable));
-  ok("neither was retried", unwritable.retrying === 0, JSON.stringify(unwritable));
-
-  const unknownRow = (await rowsHere()).find((row) => row.requestId === "req-4")!;
-  ok("an unknown kind spent one attempt, not five", unknownRow.attempts === 1, String(unknownRow.attempts));
-  ok("and says why", unknownRow.lastError?.includes("No template") ?? false, unknownRow.lastError ?? "");
-
-  const thinRow = (await rowsHere()).find((row) => row.requestId === "req-5")!;
-  ok("an incomplete payload names the field", thinRow.lastError?.includes("title") ?? false, thinRow.lastError ?? "");
-
-  // -------------------------------------------------------------------------
-  console.log("\nAn unconfigured provider leaves the outbox alone");
-
-  await enqueue({ ...news, requestId: "req-6" });
-  const savedKey = process.env.RESEND_API_KEY;
-  const savedFrom = process.env.MAIL_FROM;
-  delete process.env.RESEND_API_KEY;
-  delete process.env.MAIL_FROM;
-  setNodeEnv("production");
-
-  const unconfigured = await drain({ organisationId: org.id });
-  setNodeEnv(originalNodeEnv ?? "development");
-  if (savedKey !== undefined) process.env.RESEND_API_KEY = savedKey;
-  if (savedFrom !== undefined) process.env.MAIL_FROM = savedFrom;
-
-  ok("it says so", unconfigured.unconfigured === true, JSON.stringify(unconfigured));
-  ok("and claims nothing", unconfigured.claimed === 0, JSON.stringify(unconfigured));
-
-  const untouched = (await rowsHere()).find((row) => row.requestId === "req-6")!;
-  ok("the message is still queued", untouched.state === "queued", untouched.state);
-  ok("with no attempt spent", untouched.attempts === 0, String(untouched.attempts));
-
-  // -------------------------------------------------------------------------
-  console.log("\nClaiming is exclusive");
-
-  await enqueue({ ...news, requestId: "req-7" });
-  const a = new FakeMailer();
-  const b = new FakeMailer();
-  const [resultA, resultB] = await Promise.all([drainHere(a), drainHere(b)]);
-  const totalClaimed = resultA.claimed + resultB.claimed;
-  ok(
-    "two overlapping drains claim the work once between them",
-    totalClaimed === 2,
-    `${resultA.claimed} + ${resultB.claimed} (req-6 and req-7 were both due)`,
-  );
-  ok("and send each message once", a.sent.length + b.sent.length === 2, `${a.sent.length} + ${b.sent.length}`);
+  // Sending used to be here.
+  //
+  // Everything from "Draining sends, once" through "Claiming is exclusive"
+  // checked src/lib/notifications/drain.ts: leasing, backoff, dead-lettering,
+  // two drainers not sending one message twice. That file is gone and the
+  // sending is now Workers/aidp/stages/mail.py, so those checks moved with it:
+  //
+  //   Workers/tests/test_mail.py        — the provider call and the three
+  //                                       endings, with no database and no
+  //                                       network.
+  //   Workers/scripts/verify_mailbox.py — claim, retry, dead-letter and send
+  //                                       against the real table.
+  //
+  // What stays here is the half that is still TypeScript's: what goes into a
+  // row, and who is owed one.
 
   // -------------------------------------------------------------------------
   console.log("\nThe real event, as submitRequest calls it");
@@ -664,10 +695,127 @@ try {
   );
 
   // -------------------------------------------------------------------------
+  console.log("\nAnd an architect deciding is the message the workflow ends on");
+
+  // Put the run back; a decision is recorded against a run.
+  await prisma.architectureRequest.update({ where: { id: request.id }, data: { runId: rerun.id } });
+
+  await record(architect.id, rerun.id, "revise", "Move the data store inside the boundary.", "Priya Architect");
+
+  const decisions = (await rowsHere()).filter((row) => row.kind === "decision_recorded");
+  ok("the requestor is told", decisions.length === 1, `got ${decisions.length}`);
+  ok(
+    "and it is the requestor, not the architect who decided",
+    decisions[0]?.toEmail === user.email.toLowerCase(),
+    String(decisions[0]?.toEmail),
+  );
+  ok(
+    "the decision travels with it, in the past tense",
+    decisions[0]?.subject.includes("sent back for revision") ?? false,
+    decisions[0]?.subject ?? "",
+  );
+  ok(
+    "so does the reason the architect had to give",
+    decisions[0]?.text.includes("inside the boundary") ?? false,
+  );
+  ok("and who gave it", decisions[0]?.text.includes("Priya Architect") ?? false);
+
+  // Outcomes are append-only: an escalation is followed by the board's own
+  // ruling, and both are news. Keyed on the run, the second would be swallowed.
+  await record(architect.id, rerun.id, "approved", "", "Priya Architect");
+  const bothDecisions = (await rowsHere()).filter((row) => row.kind === "decision_recorded");
+  ok("a second decision on the same run is a second message", bothDecisions.length === 2, `got ${bothDecisions.length}`);
+  ok(
+    "saying what the later one was",
+    bothDecisions.some((row) => row.subject.includes("approved")),
+    bothDecisions.map((row) => row.subject).join(" | "),
+  );
+
+  // -------------------------------------------------------------------------
+  console.log("\nThe operator can see mail is stuck, and not what it said");
+
+  const deadRow = await prisma.notification.create({
+    data: {
+      organisationId: org.id,
+      requestId: "req-dead",
+      kind: "report_ready",
+      dedupeKey: `${TAG}:dead`,
+      // Inert, for the reason given on `news` above.
+      channel: "portal",
+      toEmail: "dead@example.test",
+      subject: "AR-0001 — Project Chimera findings",
+      html: "<p>2 Critical</p>",
+      text: "2 Critical",
+      payload: { title: "Project Chimera" },
+      state: "dead",
+      attempts: 8,
+      lastError: "MailRefused: the sending domain is not verified",
+      correlationId: `${TAG}-dead`,
+    },
+  });
+
+  const staleRow = await prisma.notification.create({
+    data: {
+      organisationId: org.id,
+      requestId: "req-stale",
+      kind: "submission_received",
+      dedupeKey: `${TAG}:stale`,
+      channel: "portal",
+      toEmail: "stale@example.test",
+      subject: "AR-0002 — Project Chimera received",
+      html: "<p>hi</p>",
+      text: "hi",
+      payload: { title: "Project Chimera" },
+      state: "queued",
+      // Due an hour ago and nobody has taken it: nothing is collecting the post.
+      runAfter: new Date(Date.now() - 60 * 60 * 1000),
+      correlationId: `${TAG}-stale`,
+    },
+  });
+
+  const health = await mailHealth();
+  const ours = health.stuck.filter((row) => row.id === deadRow.id || row.id === staleRow.id);
+
+  ok("both are surfaced", ours.length === 2, `got ${ours.length}`);
+  ok("the dead one is counted as given up", health.dead >= 1, String(health.dead));
+  ok("the overdue one is counted separately", health.stale >= 1, String(health.stale));
+  ok(
+    "the provider's complaint is shown, because that is what gets fixed",
+    ours.find((row) => row.id === deadRow.id)?.lastError?.includes("not verified") ?? false,
+  );
+  ok(
+    "and the company is named",
+    ours.every((row) => row.organisationName === org.name),
+    ours.map((row) => row.organisationName).join(" | "),
+  );
+
+  // The property this page lives or dies on. A notification row carries the
+  // composed message, and the admin console states in so many words that
+  // customer documents and assessment results are not visible from it.
+  const leaked = ours.flatMap((row) =>
+    Object.entries(row).filter(
+      ([, value]) => typeof value === "string" && value.includes("Chimera"),
+    ),
+  );
+  ok("no field carries the message", leaked.length === 0, JSON.stringify(leaked));
+  ok(
+    "no subject, body or payload is even selected",
+    ours.every(
+      (row) =>
+        !("subject" in row) && !("html" in row) && !("text" in row) && !("payload" in row),
+    ),
+    Object.keys(ours[0] ?? {}).join(", "),
+  );
+
+  await prisma.notification.deleteMany({
+    where: { id: { in: [deadRow.id, staleRow.id] } },
+  });
+
+  // -------------------------------------------------------------------------
   console.log("\nThe internal endpoints refuse strangers");
 
   const withHeader = (headers: Record<string, string>) =>
-    authorisedInternally(new Request("https://x.test/api/internal/send-notifications", { headers }));
+    authorisedInternally(new Request("https://x.test/api/internal/advance-runs", { headers }));
 
   const savedWorker = process.env.WORKER_SHARED_SECRET;
   const savedCron = process.env.CRON_SECRET;

@@ -187,15 +187,29 @@ scripts/verify-mailer.mts` checks the whole path without sending anything.
 ## Notifications
 
 Everything the platform tells somebody about is a row in `notification` before
-it is a message anywhere. `src/lib/notifications/` holds the whole of it:
-`events.ts` is the list of things worth announcing and who each one reaches,
-`enqueue.ts` writes the rows, `kinds.ts` is the catalogue of message types and
-how each is written, and `drain.ts` sends them.
+it is a message anywhere. The app writes the rows; a worker sends them.
+
+`src/lib/notifications/` is the writing half: `events.ts` is the list of things
+worth announcing and who each one reaches, `kinds.ts` is the catalogue of
+message types and how each is written, and `enqueue.ts` composes the message
+and writes the row. `Workers/aidp/stages/mail.py` is the sending half.
 
 **Nothing sends inline.** A slow provider would make a person wait and a dead
 one would lose the message with no record it was ever owed. The row is written
 in the same breath as the thing it is about; delivery is somebody else's
 problem a moment later.
+
+**The row carries the finished message**, not the ingredients for one.
+`enqueue()` renders the template and stores `subject`, `html` and `text`, so the
+sender's whole job is three columns to a provider. That is what lets the outbox
+be drained by a Python worker that holds no templates and does no escaping — and
+it is the better audit record, because `payload` only says what the message was
+made from while these say what was actually sent.
+
+A message that cannot be composed is written `dead` with the reason on it rather
+than thrown. Every caller in `events.ts` swallows exceptions — they run from
+sweeps with nowhere to report to — so throwing would be a notification that
+vanished without trace.
 
 **Duplicates are the real hazard, not lost mail.** `advanceSubmitted` and
 `advanceChecking` are called on every page render, by design — so the code that
@@ -205,21 +219,38 @@ constantly too. The unique index on `dedupeKey`
 hundred enqueues into one email. Callers may enqueue as often as they like and
 are expected to.
 
-**What drains it**, in the order it usually happens: the server action that
-enqueued drains in `after()`, so the common case leaves within a second; any
-pass takes everything due rather than only what the caller wrote, so stragglers
-go out on the next one; and `/api/internal/send-notifications` is there for a
-timer. No `crons` entry is wired — Vercel's Hobby plan allows one a day, and an
-entry a plan refuses fails the deployment rather than the feature.
+**What drains it is the `mail` container**, and nothing else. Run it:
+
+```
+cd Workers && docker compose up -d mail
+```
+
+It needs `RESEND_API_KEY` and `MAIL_FROM` in `Workers/.env` and refuses to start
+without them, rather than idling and looking like a worker with nothing to do.
+For local work with no provider, `MAIL_CONSOLE=on` prints each message instead
+of sending it — the ConsoleMailer the app used to fall back to, moved to where
+the sending now happens. A container keeps the environment it was created with,
+so after changing either value recreate it:
+`docker compose up -d --force-recreate mail`.
+
+This replaced draining inside the app. The app used to empty the outbox in
+`after()` on a server action or a page render, which works while somebody is
+using it and not otherwise — and "your report is ready" is exactly the message
+that has to leave when nobody is looking. There was an endpoint for a timer to
+call and nothing calling it. A container that polls has no such gap.
 
 **Failures are sorted into two kinds.** A message that cannot be *sent* is
-retried with `min(3600, 2^attempts)` seconds of backoff and dead-letters at
-`maxAttempts`, the same shape `Workers/aidp/queue.py` uses. A message that
-cannot be *written* — unknown kind, payload missing a field — is dead on the
-first pass, because waiting will not supply the field. An unconfigured provider
-is neither: rows stay queued with no attempt spent.
+retried with `min(3600, 30 * 2^(attempts-1))` seconds of backoff — 30s, 1m, 2m,
+4m, 8m, 16m, 32m — and dead-letters at `maxAttempts`, which is 8. Eight attempts
+at that base ride out an outage of a little over an hour. (It used to be
+`2^attempts` over five attempts, which spent the whole budget in about thirty
+seconds and made the hour-long cap beside it unreachable; a brief provider blip
+dead-lettered everything owed at that moment.) A message that cannot be
+*written* is dead before it is ever queued — see above. A 4xx from the provider
+other than 429 is dead on the first attempt too: an unverified sending domain or
+an address it will not accept does not improve with waiting.
 
-**What is sent, and to whom.** Five kinds, listed in `kinds.ts`:
+**What is sent, and to whom.** Six kinds, listed in `kinds.ts`:
 
 | Kind | To | On |
 |---|---|---|
@@ -227,6 +258,7 @@ is neither: rows stay queued with no attempt spent.
 | `ready_to_assess` | requestor | `submitted → ready` |
 | `report_ready` | requestor | `checking → reported` |
 | `review_requested` | everyone who can decide | the same transition |
+| `decision_recorded` | requestor | `record()` in `src/lib/ingest/outcomes.ts` |
 | `assessment_failed` | requestor | `stop()`, which every failure path goes through |
 
 `ready_to_assess` and `assessment_failed` are in neither client document. The
@@ -235,11 +267,30 @@ to press "Start assessing", because opening a run costs model calls and that is
 a person's decision. The second exists because failure is not modelled at all,
 and a requestor whose submission stopped was never told.
 
+`decision_recorded` is the message the workflow ends on, and the one
+`report_ready` promises in its closing line: "you will be told what they decide
+and why". It carries the architect's stated reason — three of the four outcomes
+cannot be recorded without one — and the `commitment` they were shown when they
+chose, so the author reads the sentence the decider committed to rather than a
+paraphrase. It is keyed on the outcome id rather than the run, because outcomes
+are append-only: an escalation is followed by the board's own ruling and both
+are news.
+
 Recipients are the requestor and, for a report, everyone whose role passes
 `canDecideSubmissions` minus whoever filed it. The brief names an *assigned*
 architect; `ReviewAssignment` is migrated and no code writes it, so asking
 everyone who could decide is the stand-in until it does. There is no board model
-and no watcher list, so ARB and stakeholder messages wait on those.
+and no watcher list, so ARB and stakeholder messages wait on those — including
+telling the other deciders when a colleague escalates.
+
+**A message is never skipped over a detail it could not fetch.** The counts in
+`report_ready` and the routing recommendation in `review_requested` both come
+from `routingFor`, a second query that can fail. Both messages used to be
+skipped entirely when it did — and skipped meant *never*, because the request
+has already moved to `reported` by then and `advanceChecking` only looks at
+`checking`. One dropped connection and the requestor was never told their report
+existed. The messages now go without the parts that could not be worked out; the
+only thing that stops them is the request genuinely having no run.
 
 **How the app learns a run has landed.** It did not, until now: the analyse
 worker wrote `assessment_run.state` and the app found out when somebody opened a
@@ -256,9 +307,42 @@ request alone the requestor would hear about the first of each and never the
 rest, so callers whose event can recur pass `dedupeSalt` — the run id, usually.
 `submission_received` passes none, because it happens once.
 
-`npx tsx --env-file=.env.local scripts/verify-notifications.mts` checks all of
-it against the database, scoped to a throwaway organisation so a test drain can
-never touch a real customer's outbox.
+**One piece of news is addressed to each person by name.** `enqueue` composes
+per recipient, so `review_requested` greets each architect as themselves rather
+than all of them sharing a generic opening.
+
+**Seeing whether it works.** `/admin/mail` in the operator console. Four
+figures — sent, waiting, given up on, and due for over fifteen minutes — and a
+table of everything that needs a person.
+
+The last of those is the one that matters: a healthy outbox empties in seconds,
+so a message due for a quarter of an hour is not a slow provider, it is the mail
+worker not running. That is a different fault from a dead letter and is counted
+separately rather than folded into one "unhealthy" number.
+
+The page shows the *delivery* and never the message. A notification row now
+carries the composed subject and body, and those are the customer's — a design's
+title, what the assessment found, an architect's reason for a rejection. The
+console states plainly that customer documents and assessment results are not
+visible from it, so `src/lib/access/mail-health.ts` selects no subject, no body
+and no payload, and `scripts/verify-notifications.mts` asserts that it does not.
+
+**Checking it.** Three scripts, split the way the code is:
+
+| | Needs | Checks |
+|---|---|---|
+| `npx tsx --env-file=.env.local scripts/verify-notifications.mts` | database | what goes into a row, and who is owed one |
+| `cd Workers && python tests/test_mail.py` | nothing | the provider call and the three endings |
+| `cd Workers && python scripts/verify_mailbox.py` | database | claim, retry, dead-letter and send against the real table |
+
+Both database ones scope themselves to a throwaway organisation, so neither can
+touch a message a real customer is owed. Two further things keep a verification
+run from reaching anybody: the rows whose *state* is asserted are written on the
+portal channel, which nothing delivers, so a live mail worker cannot carry them
+off mid-assertion; and every address used is under a domain RFC 2606 reserves,
+which the sender refuses outright rather than handing to a provider — a bounce
+is charged against the sending domain's reputation, so a test run must not be
+able to buy one.
 
 **Secrets.** `BETTER_AUTH_SECRET` is generated into `.env.local` on first run for
 convenience. Set it through the real environment before deploying — rotating it

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "../../../generated/prisma/client";
 import { prisma } from "../prisma";
-import type { Channel, Kind } from "./kinds";
+import type { Composed } from "./mailer";
+import { type Channel, type Kind, render } from "./kinds";
 
 /**
  * Putting a message in the outbox.
@@ -11,8 +12,8 @@ import type { Channel, Kind } from "./kinds";
  * Sending inline would make a person wait on somebody else's API, and would
  * lose the message entirely if that API were down — with no record that it was
  * ever owed. A row is written in the same breath as the thing it is about, and
- * src/lib/notifications/drain.ts worries about delivery separately. The queue
- * in Workers/aidp/queue.py makes the same trade for the same reasons.
+ * Workers/aidp/stages/mail.py worries about delivery separately. The queue in
+ * Workers/aidp/queue.py makes the same trade for the same reasons.
  *
  * ## The duplicate problem this exists to solve
  *
@@ -28,6 +29,25 @@ import type { Channel, Kind } from "./kinds";
  * a success rather than an error. Callers may therefore enqueue as often as
  * they like, and are expected to.
  *
+ * ## The message is written here, not at send
+ *
+ * `render()` runs in this function and the finished subject, HTML and
+ * plaintext go into the row. The sender's whole job is then "three columns to
+ * a provider", which is what lets the outbox be emptied by something that is
+ * not this app — Workers/aidp/stages/mail.py holds no templates, does no
+ * escaping and does not know what a "report_ready" is.
+ *
+ * It is also the better record. `payload` says what the message was made from;
+ * `subject`/`html`/`text` say what was actually sent, which is the question an
+ * audit asks years later when the templates have moved on. SubmissionOutcome
+ * keeps a snapshot for the same reason.
+ *
+ * A message that cannot be composed is written as `dead` with the reason on
+ * it, rather than thrown. The callers in events.ts swallow everything — they
+ * run from sweeps with nowhere to report to — so throwing here would turn a
+ * missing payload field into a notification that vanished without trace. The
+ * row is the trace.
+ *
  * ## A recipient with no address is recorded, not dropped
  *
  * Every recipient in this schema is `onDelete: SetNull` beside a denormalised
@@ -39,6 +59,7 @@ import type { Channel, Kind } from "./kinds";
 
 const QUEUED = "queued";
 const SKIPPED = "skipped";
+const DEAD = "dead";
 
 export type Recipient = {
   /** Null when the account is gone, or was never there. */
@@ -129,9 +150,23 @@ export async function enqueue(
   const channel: Channel = input.channel ?? "email";
   const correlationId = input.correlationId ?? randomUUID();
 
+  const given = input.payload.recipientName;
+  const fallbackName = typeof given === "string" ? given : "";
+
   const rows = input.recipients.map((recipient) => {
     const addressed = Boolean(recipient.email?.trim());
-    return {
+
+    // The payload this one person's message is written from. `recipientName`
+    // is their own, which is what lets one piece of news be addressed to
+    // several people by name: `review_requested` goes to every architect who
+    // can decide, and each should be greeted as themselves rather than all of
+    // them sharing the generic opening.
+    const payload = {
+      ...input.payload,
+      recipientName: recipient.name?.trim() || fallbackName,
+    };
+
+    const base = {
       organisationId: input.organisationId,
       requestId: input.requestId ?? null,
       kind: input.kind,
@@ -146,10 +181,35 @@ export async function enqueue(
       toEmail: recipient.email?.trim().toLowerCase() ?? null,
       toUserId: recipient.userId ?? null,
       toName: recipient.name?.trim() ?? "",
-      payload: input.payload as Prisma.InputJsonValue,
+      payload: payload as Prisma.InputJsonValue,
+      correlationId,
+    };
+
+    let composed: Composed;
+    try {
+      composed = render(input.kind, payload);
+    } catch (error) {
+      // Unwritable, and no amount of waiting makes it writable — the judgement
+      // kinds.ts states. Written anyway, as `dead` with the reason on it: a
+      // message that was owed and could not be composed is something somebody
+      // has to be able to find, and the alternative here is silence.
+      return {
+        ...base,
+        subject: "",
+        html: "",
+        text: "",
+        state: DEAD,
+        lastError: (error instanceof Error ? error.message : String(error)).slice(0, 2000),
+      };
+    }
+
+    return {
+      ...base,
+      subject: composed.subject,
+      html: composed.html,
+      text: composed.text,
       state: addressed ? QUEUED : SKIPPED,
       lastError: addressed ? null : "No address for this recipient.",
-      correlationId,
     };
   });
 

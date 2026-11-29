@@ -104,3 +104,38 @@ services:
       JUDGE_READINGS: ${JUDGE_READINGS:-}
       ASSESS_CONCURRENCY: ${ASSESS_CONCURRENCY:-}
       PREFER_WHOLE_DOCUMENT: ${PREFER_WHOLE_DOCUMENT:-off}
+
+  # The outbox. Not a pipeline stage — it drains `notification` rather than
+  # `job`, and exists because mail has to leave when nobody is looking at the
+  # app. One replica is right: a second would take different rows safely
+  # (SKIP LOCKED, same as the others) but the volume here is a handful of
+  # messages a minute at most.
+  #
+  # Needs RESEND_API_KEY and MAIL_FROM in Workers/.env. The container refuses
+  # to start without them rather than idling quietly — see config.py. A
+  # container keeps the environment it was created with, so after changing
+  # either value:
+  #
+  #   docker compose up -d --force-recreate mail
+  mail:
+    <<: *worker
+    environment:
+      STAGE: mail
+      # Short: a message takes one HTTP call, so a container killed mid-send
+      # should hand the row back in a couple of minutes rather than ten.
+      LEASE_SECONDS: 120
+      # The outbox is usually empty. Idle costs one indexed lookup every few
+      # seconds rather than one a second, and a message enqueued while the
+      # loop is sleeping waits at most this long.
+      POLL_MIN_SECONDS: 2
+      POLL_MAX_SECONDS: 15
+      # RESEND_API_KEY and MAIL_FROM are deliberately *not* listed here.
+      #
+      # `env_file: .env` already carries them, and it is resolved against this
+      # file's own directory rather than the shell's. An `environment:` entry
+      # would be read from `${...}` interpolation instead, which only resolves
+      # when compose is run from `Workers/` — run it from anywhere else and the
+      # entry would resolve to an empty string and *override* the env_file
+      # value. That is the trap written up against PREFER_WHOLE_DOCUMENT above,
+      # and the only reason it is survivable here is that an empty key makes
+      # the container refuse to start rather than send nothing quietly.

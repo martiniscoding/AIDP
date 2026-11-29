@@ -4,9 +4,15 @@
     STAGE=chunk aidp-worker
     STAGE=embed aidp-worker
     STAGE=analyse aidp-worker
+    STAGE=mail aidp-worker
 
-Four containers from one build, scaled independently: embed and analyse workers
+Five containers from one build, scaled independently: embed and analyse workers
 are I/O-bound on provider calls and want concurrency, parse workers want memory.
+
+`mail` is the odd one and takes its own path out of `main` below. It drains the
+`notification` outbox rather than the `job` queue — a different table, with no
+document, no organisation credentials and no next stage — so none of the
+bookkeeping the job loop does applies to it. See aidp/stages/mail.py.
 
 The loop is deliberately dull. Claim, run, commit, repeat, with adaptive backoff
 so an idle stage costs a handful of indexed lookups a minute. Every handler
@@ -27,6 +33,7 @@ from .config import get_config
 from .stages import analyse as analyse_stage
 from .stages import chunk as chunk_stage
 from .stages import embed as embed_stage
+from .stages import mail as mail_stage
 from .stages import parse as parse_stage
 
 log = logs.get("aidp.worker")
@@ -104,13 +111,20 @@ def main() -> int:
     cfg = get_config()
     logs.setup()
 
+    signal.signal(signal.SIGTERM, _on_signal)
+    signal.signal(signal.SIGINT, _on_signal)
+
+    # The outbox has its own loop. No reaper thread either: an expired lease on
+    # a notification is reclaimed by the claim query itself, so there is
+    # nothing for a sweep to do.
+    if cfg.stage == "mail":
+        mail_stage.run(cfg, _shutdown)
+        return 0
+
     handler = HANDLERS.get(cfg.stage)
     if handler is None:
         logs.error(log, "no handler for stage", stage=cfg.stage)
         return 2
-
-    signal.signal(signal.SIGTERM, _on_signal)
-    signal.signal(signal.SIGINT, _on_signal)
 
     threading.Thread(target=_reaper, daemon=True).start()
     # Only the stage that writes suggestions deletes them, so four workers do not
@@ -204,7 +218,7 @@ def main() -> int:
                 elif job.document_id is not None:
                     _mark_document_failed(job.document_id, reason)
         finally:
-            logs.bind(correlation_id=None, document_id=None)
+            logs.bind()
             usage.bind(None)
             progress.bind(None)
 

@@ -32,7 +32,13 @@ export type ReportReadyInput = {
   recipientName: string;
   reference: string;
   title: string;
-  /** "2 Critical, 5 High", or "no findings that need acting on". */
+  /**
+   * "2 Critical, 5 High", or "no findings that need acting on".
+   *
+   * Empty when the counts could not be worked out. The message then says the
+   * report is ready and leaves the counting to the screen, which is the right
+   * trade: the reader opens that screen because this mail told them to.
+   */
   summary: string;
   /** How many findings the engine could not settle. */
   unsettled: number;
@@ -43,6 +49,7 @@ export type ReportReadyInput = {
 export function reportReadyMail(input: ReportReadyInput): Composed {
   const reference = input.reference.trim() || "Your request";
   const title = input.title.trim() || "Untitled request";
+  const summary = input.summary.trim();
   const subject = `${reference} — your review report is ready`;
   const hello = greeting(input.recipientName);
 
@@ -59,7 +66,7 @@ export function reportReadyMail(input: ReportReadyInput): Composed {
     "",
     `  Reference: ${reference}`,
     `  Title:     ${title}`,
-    `  Found:     ${input.summary}`,
+    ...(summary ? [`  Found:     ${summary}`] : []),
     "",
     ...(unsettledLine ? [unsettledLine, ""] : []),
     "Read it here:",
@@ -73,7 +80,9 @@ export function reportReadyMail(input: ReportReadyInput): Composed {
   ].join("\n");
 
   const html = shell({
-    preheader: `${reference}: ${input.summary}.`,
+    preheader: summary
+      ? `${reference}: ${summary}.`
+      : `${reference} has been checked. The report is ready to read.`,
     title: subject,
     heading: "Your report is ready",
     body: [
@@ -84,7 +93,7 @@ export function reportReadyMail(input: ReportReadyInput): Composed {
       facts([
         ["Reference", reference],
         ["Title", title],
-        ["Found", input.summary],
+        ...(summary ? ([["Found", summary]] as [string, string][]) : []),
       ]),
       ...(unsettledLine ? [para(unsettledLine)] : []),
       button(input.url, "Read the report"),

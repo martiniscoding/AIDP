@@ -1,8 +1,6 @@
-import { after } from "next/server";
 import { prisma } from "../prisma";
 import { canDecideSubmissions } from "../access/roles";
 import { describeCounts, routingFor } from "../ingest/routing";
-import { drain } from "./drain";
 import { enqueue, type Recipient } from "./enqueue";
 import { reportUrl, requestUrl } from "./links";
 
@@ -109,29 +107,6 @@ async function deciders(organisationId: string, exclude: string | null): Promise
 }
 
 /**
- * Empty the outbox once this response is on its way.
- *
- * `after` only exists inside a request, and these events are also reached from
- * scripts and tests where it is not. Throwing there would turn a verification
- * run into a failure over a courtesy, so the absence is caught and ignored —
- * a message left behind goes out on the next pass, which is the guarantee the
- * outbox is built on anyway. See /api/internal/send-notifications.
- */
-function scheduleDrain(): void {
-  try {
-    after(async () => {
-      try {
-        await drain();
-      } catch {
-        // Still in the outbox, still owed, still picked up next time.
-      }
-    });
-  } catch {
-    // Not in a request scope.
-  }
-}
-
-/**
  * A submission has been accepted and has its document.
  *
  * Safe to call more than once for the same request, and it is: `submitRequest`
@@ -155,7 +130,6 @@ export async function notifySubmissionReceived(requestId: string): Promise<void>
         recipientName: it.requestor.name ?? "",
       },
     });
-    scheduleDrain();
   } catch {
     // Deliberately swallowed; see above.
   }
@@ -190,7 +164,6 @@ export async function notifyReadyToAssess(requestId: string): Promise<void> {
         recipientName: it.requestor.name ?? "",
       },
     });
-    scheduleDrain();
   } catch {
     // Deliberately swallowed; see above.
   }
@@ -216,10 +189,26 @@ export async function notifyReportReady(requestId: string): Promise<void> {
     const it = await subject(requestId);
     if (!it) return;
 
-    const routing = await routingFor(requestId);
-    if (!routing) return;
+    // No run means there is no report to announce. That is the one honest
+    // reason to stay silent here, and it is read off the request's own row
+    // rather than inferred from `routingFor` answering nothing.
+    //
+    // `routingFor` returns null both for "this request has no run" and for
+    // "the database blinked on the way to a courtesy message", and treating
+    // those alike is what used to lose this message permanently: the request
+    // has already moved to `reported` by the time this runs, and
+    // `advanceChecking` only ever looks at `checking`, so nothing comes back
+    // for it. One dropped connection and the requestor is never told their
+    // report exists.
+    if (!it.runId) return;
 
-    const summary = describeCounts(routing.counts);
+    const routing = await routingFor(requestId);
+
+    // Empty when the counts could not be worked out. Both templates drop the
+    // line rather than refusing to render: a report-ready mail that cannot say
+    // what was found is worth far more than no mail at all, because the reader
+    // only opens the screen when something tells them to.
+    const summary = routing ? describeCounts(routing.counts) : "";
 
     await enqueue({
       organisationId: it.organisationId,
@@ -233,7 +222,7 @@ export async function notifyReportReady(requestId: string): Promise<void> {
         reference: it.reference,
         title: it.title,
         summary,
-        unsettled: routing.unsettled,
+        unsettled: routing?.unsettled ?? 0,
         url: reportUrl(it.id),
         recipientName: it.requestor.name ?? "",
       },
@@ -252,14 +241,13 @@ export async function notifyReportReady(requestId: string): Promise<void> {
           title: it.title,
           requestedByName: it.requestedByName,
           summary,
-          headline: routing.headline,
-          because: routing.because,
+          headline: routing?.headline ?? "",
+          because: routing?.because ?? "",
           url: reportUrl(it.id),
         },
       });
     }
 
-    scheduleDrain();
   } catch {
     // Deliberately swallowed; see above.
   }
@@ -294,8 +282,81 @@ export async function notifyAssessmentFailed(requestId: string, reason: string):
         recipientName: it.requestor.name ?? "",
       },
     });
-    scheduleDrain();
   } catch {
     // Deliberately swallowed; see above.
+  }
+}
+
+/**
+ * An architect has ruled.
+ *
+ * The end of the workflow, and the message `report_ready` has been promising
+ * in its closing line — "you will be told what they decide and why" — while
+ * `record()` in src/lib/ingest/outcomes.ts wrote the governance row and
+ * announced nothing. A requestor's last word from the platform was that a
+ * report existed; whether anybody had acted on it was theirs to go and check.
+ *
+ * ## Only the requestor
+ *
+ * Not the architect who decided — they have just decided — and not the other
+ * deciders, who were asked once and are not owed a running commentary on a
+ * submission a colleague has resolved. The one case for telling them is a
+ * board being convened by an escalation, and there is no board model here to
+ * tell; that message belongs with `ReviewAssignment` and the ARB, when either
+ * exists.
+ *
+ * ## Keyed on the outcome, not the run
+ *
+ * Outcomes are append-only: an escalation is followed by the board's own
+ * ruling, and both are decisions somebody is owed. Keying on the run would
+ * announce the first and swallow every one after it — which is exactly the
+ * failure `dedupeSalt` exists to prevent, and worst on the path where the news
+ * matters most.
+ */
+export async function notifyDecisionRecorded(
+  runId: string,
+  outcome: {
+    id: string;
+    decisionLabel: string;
+    decisionPast: string;
+    commitment: string;
+    note: string;
+    decidedByName: string;
+  },
+): Promise<void> {
+  try {
+    // A run started from the projects screen belongs to no request, and an
+    // outcome recorded against one is a decision about a document rather than
+    // about a submission. There is nobody to tell.
+    const request = await prisma.architectureRequest.findFirst({
+      where: { runId },
+      select: { id: true },
+    });
+    if (!request) return;
+
+    const it = await subject(request.id);
+    if (!it) return;
+
+    await enqueue({
+      organisationId: it.organisationId,
+      requestId: it.id,
+      kind: "decision_recorded",
+      dedupeSalt: outcome.id,
+      recipients: [it.requestor],
+      payload: {
+        reference: it.reference,
+        title: it.title,
+        decisionLabel: outcome.decisionLabel,
+        decisionPast: outcome.decisionPast,
+        commitment: outcome.commitment,
+        reason: outcome.note,
+        decidedByName: outcome.decidedByName,
+        url: reportUrl(it.id),
+        recipientName: it.requestor.name ?? "",
+      },
+    });
+  } catch {
+    // Deliberately swallowed; see above. The decision is recorded either way,
+    // and a governance row must not be lost because a courtesy failed.
   }
 }

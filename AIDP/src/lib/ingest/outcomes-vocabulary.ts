@@ -44,6 +44,15 @@ export const OUTCOME_META: Record<
     requiresFinding: boolean;
     /** What the person deciding is committing to. */
     commitment: string;
+    /**
+     * The same decision in the past tense, for telling somebody it happened.
+     *
+     * `label` is a button — "Approve", "Escalate to ARB" — and reads as an
+     * instruction in a sentence about something already done. A notification
+     * needs "AR-0012 has been approved", so the wording lives here beside the
+     * label rather than being bent into shape at the point of use.
+     */
+    past: string;
   }
 > = {
   approved: {
@@ -54,6 +63,7 @@ export const OUTCOME_META: Record<
     requiresNote: false,
     requiresFinding: false,
     commitment: "This design may proceed as submitted.",
+    past: "approved",
   },
   rejected: {
     label: "Reject",
@@ -65,6 +75,7 @@ export const OUTCOME_META: Record<
     requiresFinding: true,
     commitment:
       "This design is refused on the findings you cite. The author is not being asked to resubmit it.",
+    past: "rejected",
   },
   revise: {
     label: "Revise & resubmit",
@@ -74,6 +85,7 @@ export const OUTCOME_META: Record<
     requiresNote: true,
     requiresFinding: false,
     commitment: "The author must address what you write below and resubmit.",
+    past: "sent back for revision",
   },
   escalated: {
     label: "Escalate to ARB",
@@ -86,6 +98,7 @@ export const OUTCOME_META: Record<
     // one refusal-shaped outcome that does not have to cite a finding.
     requiresFinding: false,
     commitment: "The board will decide, and will record its own outcome here.",
+    past: "escalated to the architecture review board",
   },
 };
 

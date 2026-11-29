@@ -16,7 +16,11 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-STAGES = ("parse", "chunk", "embed", "analyse")
+#: "mail" is not a pipeline stage — it drains the `notification` outbox rather
+#: than the `job` queue, and shares nothing with the four below but the image,
+#: the database pool and the logger. It is listed here so one build still
+#: serves every container. See aidp/stages/mail.py.
+STAGES = ("parse", "chunk", "embed", "analyse", "mail")
 
 
 def _int(name: str, default: int) -> int:
@@ -274,12 +278,45 @@ class Config:
     app_base_url: str | None = None
     worker_shared_secret: str | None = None
 
+    # Outbound mail, read only by STAGE=mail. Resend is a plain REST API, so
+    # this needs no SDK — see aidp/stages/mail.py. The app holds the same two
+    # values for the one message it still sends inline (the password reset),
+    # which cannot go through an outbox because it has to fail in front of the
+    # person who asked for it.
+    resend_api_key: str | None = None
+    mail_from: str | None = None
+    # Development's provider: print the message instead of sending it. This is
+    # the ConsoleMailer the app used to fall back to, moved here with the
+    # sending. Without it a developer with no Resend key would have no way to
+    # see what a notification says short of reading the table.
+    mail_console: bool = False
+
     @classmethod
     def from_env(cls) -> Config:
         stage = os.environ.get("STAGE", "").strip()
         if stage not in STAGES:
             raise SystemExit(
                 f"STAGE must be one of {', '.join(STAGES)} — got {stage!r}"
+            )
+
+        if (
+            stage == "mail"
+            and not _flag("MAIL_CONSOLE", False)
+            and not (
+                os.environ.get("RESEND_API_KEY", "").strip()
+                and os.environ.get("MAIL_FROM", "").strip()
+            )
+        ):
+            # Refused at startup rather than idling, for the reason the app
+            # refuses in production: a mail container that is quietly unable to
+            # send looks exactly like one with nothing to do, and the first
+            # sign of it is a customer saying they never heard anything.
+            raise SystemExit(
+                "STAGE=mail needs RESEND_API_KEY and MAIL_FROM. Set both in "
+                "Workers/.env and recreate the container — an existing one "
+                "keeps the environment it was created with. For local work "
+                "without a provider, set MAIL_CONSOLE=on and the messages are "
+                "printed instead of sent."
             )
 
         url = os.environ.get("DATABASE_URL", "").strip()
@@ -345,6 +382,9 @@ class Config:
             storage_local_path=os.environ.get("STORAGE_LOCAL_PATH", "./.storage"),
             app_base_url=os.environ.get("APP_BASE_URL"),
             worker_shared_secret=os.environ.get("WORKER_SHARED_SECRET"),
+            resend_api_key=os.environ.get("RESEND_API_KEY") or None,
+            mail_from=os.environ.get("MAIL_FROM") or None,
+            mail_console=_flag("MAIL_CONSOLE", False),
         )
 
 

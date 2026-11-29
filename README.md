@@ -122,7 +122,6 @@ Two internal endpoints, both gated by `WORKER_SHARED_SECRET` sent as
 | `/api/internal/files` | blobs, when `STORAGE_BACKEND=app` |
 | `/api/internal/credentials` | a customer's own decrypted model key |
 | `/api/internal/advance-runs` | worker tells the app a run has landed |
-| `/api/internal/send-notifications` | drains the mail outbox (for a timer) |
 
 With no secret configured, every one of these answers 401. That is the correct
 default — an endpoint that hands out decrypted API keys must never be open by

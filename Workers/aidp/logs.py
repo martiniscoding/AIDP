@@ -38,10 +38,20 @@ def scrub(text: str, limit: int = 400) -> str:
 
 
 def bind(correlation_id: str | None = None, document_id: str | None = None) -> None:
-    if correlation_id is not None:
-        _correlation_id.set(correlation_id)
-    if document_id is not None:
-        _document_id.set(document_id)
+    """Set the context every later log line carries. `bind()` clears it.
+
+    The whole context, not the fields that were named: both callers either set
+    both or clear both, and "set one and leave the other" has no meaning here —
+    a document id belongs to the correlation it arrived under.
+
+    This used to skip a `None` rather than clear on it, which made the
+    `logs.bind(correlation_id=None, document_id=None)` in the worker's `finally`
+    a no-op. One job's correlation id then stayed bound to every line after it
+    until the next job overwrote it, so an idle worker's logs — and the line
+    saying it had stopped — were filed under whatever it had last done.
+    """
+    _correlation_id.set(correlation_id or "")
+    _document_id.set(document_id or "")
 
 
 class _JsonFormatter(logging.Formatter):

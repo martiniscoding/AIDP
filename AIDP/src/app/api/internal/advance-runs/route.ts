@@ -1,7 +1,6 @@
-import { after, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { authorisedInternally } from "@/lib/access/internal-auth";
 import { advanceChecking } from "@/lib/ingest/requests";
-import { drain } from "@/lib/notifications/drain";
 
 /**
  * Move a request past "checking" now that the run it was waiting on has landed.
@@ -78,17 +77,10 @@ async function handle(request: Request) {
   const result = await advanceChecking({ runId: await scope(request) });
 
   // The transitions above enqueue "report ready" and "a report needs your
-  // decision". Draining after the response keeps the worker's five-second
-  // timeout clear of a mail provider — see Workers/aidp/notify.py, which
-  // treats a slow reply as a failure and moves on.
-  after(async () => {
-    try {
-      await drain();
-    } catch {
-      // Still in the outbox. The next pass takes it.
-    }
-  });
-
+  // decision". Nothing is sent from here: the rows are in the outbox and the
+  // mail stage takes them. That also keeps this route well inside the worker's
+  // five-second timeout — see Workers/aidp/notify.py, which treats a slow
+  // reply as a failure and moves on.
   return NextResponse.json(result);
 }
 

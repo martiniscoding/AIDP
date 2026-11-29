@@ -2678,6 +2678,25 @@ model Notification {
   /// moved several states since.
   payload Json @default("{}")
 
+  /// The message itself, composed when the news happened.
+  ///
+  /// Written by `enqueue()`, never by the sender. That is what lets something
+  /// other than this app empty the outbox — Workers/aidp/stages/mail.py reads
+  /// these three columns and needs no template, no escaping and no idea what a
+  /// "report_ready" is.
+  ///
+  /// It is also the record worth keeping. `payload` says what the message was
+  /// made from; these say what was actually sent, which is the question an
+  /// audit asks years later when the templates have moved on. Same reasoning
+  /// as SubmissionOutcome.snapshot.
+  ///
+  /// Empty on a row that could not be composed — the state is `dead` and
+  /// `lastError` says which field was missing — and on the rows that predate
+  /// this column.
+  subject String @default("")
+  html    String @default("")
+  text    String @default("")
+
   /// "queued" | "leased" | "sent" | "skipped" | "dead"
   ///
   /// `skipped` is a first-class outcome and not a failure: a recipient with no
@@ -2685,8 +2704,16 @@ model Notification {
   /// error would bury the real ones.
   state String @default("queued")
 
-  attempts    Int @default(0)
-  maxAttempts Int @default(5)
+  attempts Int @default(0)
+
+  /// Eight, because the waits are counted in minutes rather than seconds.
+  ///
+  /// The sender backs off `min(3600, 30 * 2^(attempts-1))` — 30s, 1m, 2m, 4m,
+  /// 8m, 16m, 32m — so eight attempts ride out an outage of a little over an
+  /// hour. At the five this used to default to, with a two-second base, the
+  /// whole budget was spent in about thirty seconds and a brief provider blip
+  /// dead-lettered everything owed at that moment. See Workers/aidp/mailbox.py.
+  maxAttempts Int @default(8)
 
   /// Backoff target. A retry is invisible to drainers until now() passes this.
   runAfter   DateTime  @default(now())

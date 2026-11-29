@@ -10,6 +10,7 @@ import {
   ClipboardList,
   Gavel,
   House,
+  Mail,
   Menu,
   Shield,
   SlidersHorizontal,
@@ -52,6 +53,7 @@ const ICONS = {
   people: UsersRound,
   operator: Shield,
   companies: Building2,
+  mail: Mail,
 } as const;
 
 export type NavIcon = keyof typeof ICONS;

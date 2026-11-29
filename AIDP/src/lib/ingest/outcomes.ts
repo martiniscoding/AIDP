@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { canDecideSubmissions } from "@/lib/access/roles";
+import { notifyDecisionRecorded } from "@/lib/notifications/events";
 import { requireMembership } from "./org";
 import { VERDICTS } from "./verdicts";
 import {
@@ -298,5 +299,19 @@ export async function record(
 
   const view = toView(created);
   if (!view) throw new OutcomeRefused("Could not record that decision.");
+
+  // The requestor is told what was decided and why. A side errand that cannot
+  // throw — the decision is already committed, and losing a governance record
+  // because a message failed would be the worse trade by a distance. See
+  // notifyDecisionRecorded.
+  await notifyDecisionRecorded(run.id, {
+    id: view.id,
+    decisionLabel: OUTCOME_META[view.decision].label,
+    decisionPast: OUTCOME_META[view.decision].past,
+    commitment: OUTCOME_META[view.decision].commitment,
+    note: view.note,
+    decidedByName: view.decidedByName,
+  });
+
   return view;
 }
