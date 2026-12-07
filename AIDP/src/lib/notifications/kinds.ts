@@ -22,6 +22,12 @@ import { submissionReceivedMail } from "./templates/submission-received";
  * notification stuck behind a failed provider for an hour still says what was
  * true when the news happened.
  *
+ * `brand` arrives the same way, and for the same reason rather than as a
+ * convenience: a customer who rebrands on Tuesday has not changed what their
+ * staff were told on Monday. It is `optional` everywhere, so a row written
+ * before branding existed renders as the product's own name instead of
+ * dead-lettering over a field it could never have had.
+ *
  * ## A message that cannot be written is dead, not retried
  *
  * `UnknownKind` and `PayloadIncomplete` are both permanent: a kind this
@@ -116,6 +122,7 @@ export function render(kind: string, payload: unknown): Composed {
   switch (kind) {
     case "submission_received":
       return submissionReceivedMail({
+        brand: optional(payload, "brand"),
         recipientName: optional(payload, "recipientName"),
         reference: required(payload, "reference", kind),
         title: required(payload, "title", kind),
@@ -124,6 +131,7 @@ export function render(kind: string, payload: unknown): Composed {
 
     case "ready_to_assess":
       return readyToAssessMail({
+        brand: optional(payload, "brand"),
         recipientName: optional(payload, "recipientName"),
         reference: required(payload, "reference", kind),
         title: required(payload, "title", kind),
@@ -132,6 +140,7 @@ export function render(kind: string, payload: unknown): Composed {
 
     case "report_ready":
       return reportReadyMail({
+        brand: optional(payload, "brand"),
         recipientName: optional(payload, "recipientName"),
         reference: required(payload, "reference", kind),
         title: required(payload, "title", kind),
@@ -145,6 +154,7 @@ export function render(kind: string, payload: unknown): Composed {
 
     case "assessment_failed":
       return assessmentFailedMail({
+        brand: optional(payload, "brand"),
         recipientName: optional(payload, "recipientName"),
         reference: required(payload, "reference", kind),
         title: required(payload, "title", kind),
@@ -157,6 +167,7 @@ export function render(kind: string, payload: unknown): Composed {
 
     case "review_requested":
       return reviewRequestedMail({
+        brand: optional(payload, "brand"),
         recipientName: optional(payload, "recipientName"),
         reference: required(payload, "reference", kind),
         title: required(payload, "title", kind),
@@ -172,6 +183,7 @@ export function render(kind: string, payload: unknown): Composed {
 
     case "decision_recorded":
       return decisionRecordedMail({
+        brand: optional(payload, "brand"),
         recipientName: optional(payload, "recipientName"),
         reference: required(payload, "reference", kind),
         title: required(payload, "title", kind),

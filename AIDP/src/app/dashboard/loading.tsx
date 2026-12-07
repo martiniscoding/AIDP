@@ -43,13 +43,13 @@ export default function DashboardLoading() {
         <PanelListSkeleton rows={4} when />
       </div>
 
-      {/* The list's own heading row, with "New project" sitting in it. */}
+      {/* The list's own heading row. Nothing sits in it on the right: starting
+          a project is the hero's action now, not a button over the list. */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-baseline gap-2">
           <Bone className="h-4 w-24" />
           <Bone className="h-3 w-16" />
         </div>
-        <div className="h-9 w-32 rounded-full bg-royal/40" />
       </div>
 
       <div className="space-y-2.5">

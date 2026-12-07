@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@/lib/branding";
 import type { Composed } from "../mailer";
 import { button, facts, greeting, note, para, shell, urlFallback } from "./shell";
 
@@ -33,6 +34,12 @@ import { button, facts, greeting, note, para, shell, urlFallback } from "./shell
  */
 
 export type DecisionRecordedInput = {
+  /**
+   * What this customer calls the product, captured when the message was
+   * written. Absent on a row queued before branding existed, which reads as
+   * ours — see `brand` below.
+   */
+  brand?: string;
   recipientName: string;
   reference: string;
   title: string;
@@ -51,6 +58,7 @@ export type DecisionRecordedInput = {
 };
 
 export function decisionRecordedMail(input: DecisionRecordedInput): Composed {
+  const brand = input.brand?.trim() || PRODUCT_NAME;
   const reference = input.reference.trim() || "Your request";
   const title = input.title.trim() || "Untitled request";
   const past = input.decisionPast.trim() || "decided";
@@ -77,10 +85,11 @@ export function decisionRecordedMail(input: DecisionRecordedInput): Composed {
     // Bare, on its own line: see the note on Mail.text in ../mailer.ts.
     input.url,
     "",
-    "— AIDP",
+    `— ${brand}`,
   ].join("\n");
 
   const html = shell({
+    brand,
     preheader: reason
       ? `${reference} has been ${past}: ${reason}`
       : `${reference} has been ${past} by ${decidedBy}.`,

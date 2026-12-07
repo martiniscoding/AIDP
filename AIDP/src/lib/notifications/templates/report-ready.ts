@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@/lib/branding";
 import type { Composed } from "../mailer";
 import { button, facts, greeting, para, shell, urlFallback } from "./shell";
 
@@ -29,6 +30,12 @@ import { button, facts, greeting, para, shell, urlFallback } from "./shell";
  */
 
 export type ReportReadyInput = {
+  /**
+   * What this customer calls the product, captured when the message was
+   * written. Absent on a row queued before branding existed, which reads as
+   * ours — see `brand` below.
+   */
+  brand?: string;
   recipientName: string;
   reference: string;
   title: string;
@@ -47,6 +54,7 @@ export type ReportReadyInput = {
 };
 
 export function reportReadyMail(input: ReportReadyInput): Composed {
+  const brand = input.brand?.trim() || PRODUCT_NAME;
   const reference = input.reference.trim() || "Your request";
   const title = input.title.trim() || "Untitled request";
   const summary = input.summary.trim();
@@ -76,10 +84,11 @@ export function reportReadyMail(input: ReportReadyInput): Composed {
     "An architect records the decision from here. You will be told what they",
     "decide and why.",
     "",
-    "— AIDP",
+    `— ${brand}`,
   ].join("\n");
 
   const html = shell({
+    brand,
     preheader: summary
       ? `${reference}: ${summary}.`
       : `${reference} has been checked. The report is ready to read.`,

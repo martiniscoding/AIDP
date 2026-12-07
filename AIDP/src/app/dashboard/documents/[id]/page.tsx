@@ -46,6 +46,7 @@ import { ClauseYield } from "./ClauseYield";
 import { Understanding } from "./Understanding";
 import { ParsedContent } from "./ParsedContent";
 import { ClauseLibrary } from "./ClauseLibrary";
+import { ExportStandards } from "../ExportStandards";
 import { Decide, type OutcomeView } from "./Decide";
 import { DocumentActions } from "../DocumentActions";
 import { PipelineStatus } from "../PipelineStatus";
@@ -385,6 +386,17 @@ export default async function DocumentPage({
           standard wants to know what it requires and which of it applies to
           them; how the pipeline cut the document is the evidence for that
           list, and it belongs after it rather than in front of it. */}
+      {/* The same file the library screen exports, narrowed to this standard:
+          one register's rules, with whatever status each is in. */}
+      {!assessed && library.length > 0 && (
+        <div className="mb-3 flex justify-end">
+          <ExportStandards
+            documentId={document.id}
+            title="Download this standard's clauses as a spreadsheet"
+          />
+        </div>
+      )}
+
       {!assessed && <ClauseLibrary clauses={library} canEdit={mayChange} />}
 
       {/* A standard is its clauses, so they are on its page rather than behind

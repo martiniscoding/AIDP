@@ -48,6 +48,7 @@ export default async function DecisionsPage() {
     requestedByName: draft.requestedByName,
     approvedByName: draft.approvedByName,
     publishedByName: draft.publishedByName,
+    publishedAt: draft.publishedAt ? draft.publishedAt.toISOString() : null,
     sourceVerdict: draft.sourceVerdict,
     sourceDesignTitle: draft.sourceDesignTitle,
     publishMode: draft.publishMode,

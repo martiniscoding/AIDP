@@ -1,6 +1,7 @@
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import type { BetterAuthOptions } from "better-auth";
 import { prisma } from "./prisma";
+import { brandNameForUser } from "./branding-store";
 import { mailer } from "./notifications/mailer";
 import { passwordResetMail } from "./notifications/templates/password-reset";
 
@@ -110,7 +111,13 @@ export const authOptions = {
      * worse failure of the two.
      */
     sendResetPassword: async ({ user, url }) => {
+      // The product's name as this person knows it. `brandNameForUser` never
+      // throws and falls back to ours, so a reset is never lost to a branding
+      // lookup — see the trade recorded in the template.
+      const brand = await brandNameForUser(user.id);
+
       const composed = passwordResetMail({
+        brand,
         name: user.name ?? "",
         url,
         expiresInSeconds: RESET_TOKEN_SECONDS,

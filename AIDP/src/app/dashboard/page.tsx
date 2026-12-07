@@ -5,6 +5,7 @@ import {
   BookMarked,
   ClipboardList,
   FolderOpen,
+  FolderPlus,
   Gauge,
   ScanSearch,
   SlidersHorizontal,
@@ -12,7 +13,6 @@ import {
 import { prisma, withDbTimeout } from "@/lib/prisma";
 import { requireWorkspace } from "@/lib/access/gate";
 import { listProjects } from "@/lib/ingest/projects";
-import { NewProject } from "./projects/NewProject";
 import { ProjectRow } from "./projects/ProjectRow";
 import { HeroCard } from "@/components/ui/HeroCard";
 import { StatCard } from "@/components/ui/StatCard";
@@ -107,7 +107,7 @@ export default async function DashboardPage() {
         ? `${unreviewed} finding${unreviewed === 1 ? "" : "s"} across ${
             waiting.length === 1 ? "one project" : `${waiting.length} projects`
           } ${unreviewed === 1 ? "is" : "are"} waiting on a reviewer.`
-        : "Open a project for a piece of work, then submit its designs for assessment.";
+        : "Start a project for a piece of work, then submit its designs for assessment.";
 
   return (
     <>
@@ -115,9 +115,9 @@ export default async function DashboardPage() {
         title={firstName ? `Welcome back, ${firstName}` : "Welcome back"}
         blurb={lede}
         action={
-          <ButtonLink href="/dashboard/requests" variant="glass" size="md">
-            <ClipboardList size={15} aria-hidden="true" />
-            Raise a request
+          <ButtonLink href="/dashboard/requests?new=1" variant="glass" size="md">
+            <FolderPlus size={15} aria-hidden="true" />
+            Start a project
           </ButtonLink>
         }
       />
@@ -247,14 +247,13 @@ export default async function DashboardPage() {
             {active.length === 1 ? "1 active" : `${active.length} active`}
           </span>
         </h2>
-        <NewProject />
       </div>
 
       {active.length === 0 ? (
         <p className="rounded-2xl border border-dashed border-line bg-card px-4 py-10 text-center text-[13.5px] text-ink/58">
           {archived.length > 0
-            ? "Nothing active right now. Open a project, or reopen an archived one below."
-            : "No projects yet. Open one, then submit the designs that belong to it."}
+            ? "Nothing active right now. Start a project above, or reopen an archived one below."
+            : "No projects yet. Start one above, then submit the designs that belong to it."}
         </p>
       ) : (
         <ul className="space-y-2.5">
@@ -301,7 +300,7 @@ export default async function DashboardPage() {
           href="/dashboard/criteria"
           icon={<SlidersHorizontal size={15} strokeWidth={1.9} />}
           title="Significance criteria"
-          blurb="What makes a request significant enough to need a person."
+          blurb="What makes a project significant enough to need a person."
         />
       </nav>
     </>

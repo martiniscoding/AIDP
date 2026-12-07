@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma } from "../../../generated/prisma/client";
 import { prisma } from "../prisma";
+import { brandNameFor } from "../branding-store";
 import type { Composed } from "./mailer";
 import { type Channel, type Kind, render } from "./kinds";
 
@@ -41,6 +42,19 @@ import { type Channel, type Kind, render } from "./kinds";
  * `subject`/`html`/`text` say what was actually sent, which is the question an
  * audit asks years later when the templates have moved on. SubmissionOutcome
  * keeps a snapshot for the same reason.
+ *
+ * ## Where the customer's own name comes from
+ *
+ * This is the one place that reads it, which is why no event in events.ts has
+ * to remember to. Read once per piece of news rather than per recipient — the
+ * organisation is the same for all of them — and written into each payload, so
+ * it is snapshotted with everything else: a company that rebrands next month
+ * has not changed what was sent today.
+ *
+ * Through `client`, so a message enqueued inside the transaction that caused
+ * it reads the brand that transaction can see. And it cannot fail: a lookup
+ * that goes wrong reads as the product's own name rather than costing somebody
+ * their notification. See brandNameFor.
  *
  * A message that cannot be composed is written as `dead` with the reason on
  * it, rather than thrown. The callers in events.ts swallow everything — they
@@ -153,6 +167,10 @@ export async function enqueue(
   const given = input.payload.recipientName;
   const fallbackName = typeof given === "string" ? given : "";
 
+  // Not per recipient: one piece of news belongs to one organisation, and one
+  // query is enough for all of its messages.
+  const brand = await brandNameFor(input.organisationId, client);
+
   const rows = input.recipients.map((recipient) => {
     const addressed = Boolean(recipient.email?.trim());
 
@@ -162,6 +180,7 @@ export async function enqueue(
     // can decide, and each should be greeted as themselves rather than all of
     // them sharing the generic opening.
     const payload = {
+      brand,
       ...input.payload,
       recipientName: recipient.name?.trim() || fallbackName,
     };

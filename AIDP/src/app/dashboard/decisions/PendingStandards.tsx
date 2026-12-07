@@ -76,6 +76,8 @@ export type PendingStandard = {
   requestedByName: string;
   approvedByName: string;
   publishedByName: string;
+  /** When it went into the standard. Null until it has been published. */
+  publishedAt: string | null;
   /** The verdict and design this was written from — the case, carried with it. */
   sourceVerdict: string;
   sourceDesignTitle: string | null;
@@ -95,6 +97,20 @@ export type PendingStandard = {
   entry: DraftEntry;
   createdAt: string;
 };
+
+/**
+ * A date in the register's own words.
+ *
+ * Pinned to en-GB rather than the viewer's locale — see formatDate in
+ * DecisionRegister for why a client component cannot use `undefined` here.
+ */
+function formatDay(value: string): string {
+  return new Date(value).toLocaleDateString("en-GB", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
 
 const TONE: Record<"pending" | "good" | "bad" | "neutral", string> = {
   pending: "border-warn-line bg-warn-tint text-warn",
@@ -346,14 +362,7 @@ function Row({ item, mayCurate }: { item: PendingStandard; mayCurate: boolean })
         {item.sourceDesignTitle ? ` on ${item.sourceDesignTitle}` : ""}
         {item.requestedByName ? `, sent by ${item.requestedByName}` : ""}
         {" · "}
-        {/* Pinned, not the viewer's locale — see formatDate in
-            DecisionRegister for why a client component cannot use `undefined`
-            here. */}
-        {new Date(item.createdAt).toLocaleDateString("en-GB", {
-          day: "numeric",
-          month: "short",
-          year: "numeric",
-        })}
+        {formatDay(item.createdAt)}
       </p>
 
       {item.state === "drafting" && (
@@ -478,7 +487,11 @@ function Row({ item, mayCurate }: { item: PendingStandard; mayCurate: boolean })
           {item.publishMode === "separate"
             ? "Published as a rule of its own"
             : "Added to the standard"}
-          {item.publishedByName ? ` by ${item.publishedByName}` : ""}.{" "}
+          {item.publishedByName ? ` by ${item.publishedByName}` : ""}
+          {/* The date it went in, beside the act: a reader asking what the
+              library was measuring against last quarter needs the when, and
+              the row is the only place that records it. */}
+          {item.publishedAt ? ` on ${formatDay(item.publishedAt)}` : ""}.{" "}
           {item.publishMode === "separate"
             ? "The rule it was drafted from was left as it is."
             : "The earlier wording stays on the record as a superseded version."}

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { FileStack, Gavel, ScanSearch, UsersRound } from "lucide-react";
 import { requireOwnerWorkspace } from "@/lib/access/gate";
+import { loadBranding } from "@/lib/branding-store";
 import { organisationActivity } from "@/lib/access/activity";
 import { ActivityBoard } from "./ActivityBoard";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -25,7 +26,12 @@ export const metadata: Metadata = {
  */
 export default async function ActivityPage() {
   const access = await requireOwnerWorkspace();
-  const activity = await organisationActivity(access.organisation.id);
+  const [activity, brand] = await Promise.all([
+    organisationActivity(access.organisation.id),
+    // Whatever this company calls the product. Memoised per render, so asking
+    // here costs nothing the shell was not already paying.
+    loadBranding(access.organisation.id),
+  ]);
 
   const { totals } = activity;
 
@@ -35,7 +41,8 @@ export default async function ActivityPage() {
         title="Activity"
         lede={
           <>
-            What everyone at {access.organisation.name} has put through AIDP — which
+            What everyone at {access.organisation.name} has put through {brand.name} —
+            which
             standards they contributed, which designs they submitted, and where each
             one got to.
           </>

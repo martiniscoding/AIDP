@@ -11,6 +11,7 @@ import {
   startProjectRun,
   updateProject,
 } from "@/lib/ingest/projects";
+import { setCollaborators } from "@/lib/ingest/collaborators";
 
 /**
  * Server Actions accept direct POSTs, so `requireAccess` in each of these is
@@ -91,4 +92,39 @@ export async function startProjectAssessment(id: string): Promise<ProjectResult>
     revalidatePath(`/dashboard/projects/${id}/assessment`);
     return { ok: true, message: `Assessing ${scope}.`, runId };
   });
+}
+
+/**
+ * Set who else is kept informed about this project.
+ *
+ * The form is a set of checkboxes, so what arrives is the whole list and not a
+ * change to it — see `setCollaborators`, which reconciles it and holds the
+ * permission check. Every id is verified against this organisation's members
+ * there; a Server Action accepts direct POSTs and the ids in one of these came
+ * from a browser.
+ */
+export async function setProjectCollaborators(
+  id: string,
+  form: FormData,
+): Promise<ProjectResult> {
+  return run(async (access) => {
+    const chosen = form.getAll("collaborator").map((value) => String(value));
+    const { added, removed, total } = await setCollaborators(access, id, chosen);
+    revalidatePath(`/dashboard/projects/${id}`);
+    return { ok: true, message: describe(added, removed, total) };
+  });
+}
+
+/** What changed, in the words somebody would use about it. */
+function describe(added: number, removed: number, total: number): string {
+  if (added === 0 && removed === 0) {
+    return total === 0
+      ? "Nobody is on the list. Mail about this project goes to whoever submits the work and to the architects reviewing it."
+      : "No change.";
+  }
+  const parts: string[] = [];
+  if (added > 0) parts.push(`Added ${added}`);
+  if (removed > 0) parts.push(`removed ${removed}`);
+  const people = total === 1 ? "1 colleague" : `${total} colleagues`;
+  return `${parts.join(", ")}. Mail about this project now also goes to ${people}.`;
 }

@@ -98,6 +98,11 @@ model User {
   technologyChanges   TechnologyChange[]
   clauseStatusChanges ClauseStatusChange[]
 
+  // Projects they were put on the mailing list for, and the ones they put other
+  // people on. Two relations because they are two acts, as ClauseDraft's are.
+  projectCollaborations ProjectCollaborator[]
+  collaboratorsAdded    ProjectCollaborator[] @relation("ProjectCollaboratorAddedBy")
+
   @@map("user")
 }
 
@@ -175,6 +180,28 @@ model Organisation {
   country        String @default("")
   industry       String @default("")
   notes          String @default("")
+
+  /// White-label branding, set by the customer's own administrator on
+  /// /dashboard/profile and seen by everyone in the organisation.
+  ///
+  /// The product is sold to enterprises who would rather their staff saw their
+  /// own mark than ours, so the shell's name and logo are the customer's to
+  /// set. Both are optional and both fall back to AIDP's own — see
+  /// src/lib/branding.ts, which is the only thing that decides what a surface
+  /// is called.
+  ///
+  /// The logo is held here as bytes rather than as a URL into object storage.
+  /// A URL would tie branding to `STORAGE_BACKEND`, so a deployment on local
+  /// storage could not brand itself at all, and it would put the customer's
+  /// mark on a third-party CDN for the sake of a file smaller than most of the
+  /// icons already in the bundle. `brandLogoMime` empty is the authority on
+  /// whether there is one, so the shell can ask without reading the bytes.
+  brandName          String    @default("")
+  brandLogo          Bytes?
+  brandLogoMime      String    @default("")
+  /// Stamped when the logo changes, and used only to version its URL so a
+  /// replaced logo is not served from a cache for a year.
+  brandLogoUpdatedAt DateTime?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -443,6 +470,10 @@ model Project {
   /// name])` on this model would refuse the second one.
   requests ArchitectureRequest[]
 
+  /// Colleagues invited onto this piece of work, so the mail about it reaches
+  /// them too. Not an access grant — see the note on ProjectCollaborator.
+  collaborators ProjectCollaborator[]
+
   /// One name per organisation. Two projects called "Portal" in the same
   /// workspace is a support ticket waiting to happen, and the constraint gives
   /// the create form something specific to say instead of silently making a
@@ -450,6 +481,60 @@ model Project {
   @@unique([organisationId, name])
   @@index([organisationId, status])
   @@map("project")
+}
+
+/// Who else is kept informed about a piece of work.
+///
+/// ## This is a mailing list, not a permission
+///
+/// Every member of an organisation can already see every project — the note on
+/// src/lib/ingest/projects.ts says why, and nothing here narrows that. What a
+/// project could not say until now is *who cares*: a submission's mail went to
+/// whoever filed it and to the architects who had to rule on it, and the three
+/// other people actually delivering the thing heard nothing. These rows are
+/// that answer, and they are read in exactly one place — `projectRecipients` in
+/// src/lib/notifications/events.ts.
+///
+/// Deliberately not a `Membership`, for the reason RosterEntry is not one: a
+/// row that confers access is a row that can be got wrong dangerously, and
+/// "add my colleague to the cc list" must never be a way to widen what they
+/// may do. If a collaborator is also an architect, that is their membership
+/// talking, not this.
+///
+/// ## Cascade, both ways
+///
+/// Unlike the recipients elsewhere in this schema, this is not `SetNull` beside
+/// a denormalised name. Those rows record that somebody *was told* something
+/// and have to outlive the account; this one records that somebody *should be*
+/// told, which stops being true the moment the account is gone. The audit trail
+/// lives in `notification`, which snapshots the address at enqueue and keeps it
+/// — see the note on Notification.toEmail.
+///
+/// `addedBy` is attribution and is `SetNull`: who put a colleague on the list
+/// is worth keeping after they have left, and losing the whole row with them
+/// would quietly stop the mail for everybody else on it.
+model ProjectCollaborator {
+  id String @id @default(cuid())
+
+  projectId String
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  /// Who added them. Attribution only.
+  addedById   String?
+  addedBy     User?   @relation("ProjectCollaboratorAddedBy", fields: [addedById], references: [id], onDelete: SetNull)
+  addedByName String  @default("")
+
+  createdAt DateTime @default(now())
+
+  /// One row per person per project. The set is written by replacing it, and
+  /// this is what makes a double-submitted form idempotent rather than
+  /// doubling everybody's mail.
+  @@unique([projectId, userId])
+  @@index([userId])
+  @@map("project_collaborator")
 }
 
 model Document {

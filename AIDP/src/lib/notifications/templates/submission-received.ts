@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@/lib/branding";
 import type { Composed } from "../mailer";
 import { button, facts, greeting, para, paraWith, shell, urlFallback } from "./shell";
 
@@ -29,6 +30,12 @@ import { button, facts, greeting, para, paraWith, shell, urlFallback } from "./s
  */
 
 export type SubmissionReceivedInput = {
+  /**
+   * What this customer calls the product, captured when the message was
+   * written. Absent on a row queued before branding existed, which reads as
+   * ours — see `brand` below.
+   */
+  brand?: string;
   /** The requestor's name. May be empty; the greeting adapts. */
   recipientName: string;
   /** "AR-0012" — what everybody will call this submission from now on. */
@@ -40,6 +47,7 @@ export type SubmissionReceivedInput = {
 };
 
 export function submissionReceivedMail(input: SubmissionReceivedInput): Composed {
+  const brand = input.brand?.trim() || PRODUCT_NAME;
   const reference = input.reference.trim() || "Your request";
   const title = input.title.trim() || "Untitled request";
   const subject = `${reference} received — ${title}`;
@@ -64,10 +72,11 @@ export function submissionReceivedMail(input: SubmissionReceivedInput): Composed
     "",
     "The target for a decision is five business days from submission.",
     "",
-    "— AIDP",
+    `— ${brand}`,
   ].join("\n");
 
   const html = shell({
+    brand,
     preheader: `${reference} is being read. We will tell you when the report is ready.`,
     title: subject,
     heading: "Request received",

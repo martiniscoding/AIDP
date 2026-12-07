@@ -1021,14 +1021,51 @@ export async function setClauseStatus(
 }
 
 
-/** One clause as the library lists it. */
+/** One clause as the library lists it — all of it, not a summary. */
 export type LibraryClause = {
   id: string;
   ref: string;
   title: string;
   statement: string;
+  /**
+   * The rest of what the standard actually says.
+   *
+   * The list used to carry the statement alone, which is how a library of a
+   * hundred and seventy rules came to be read as a hundred and seventy
+   * sentences. The requirements are the part a design is measured against —
+   * on this workspace most contradicting clauses carry requirements the
+   * screen never showed — and the rationale is what a reviewer needs to argue
+   * with the verdict. A reader opening a standard is owed the whole clause.
+   */
+  rationale: string;
+  requirements: string[];
+  guidance: string[];
   /** The register's own category column, where the clause came from a register. */
   category: string;
+  /** The rest of the register row: its own identifier, owner and status column. */
+  registerId: string;
+  owner: string;
+  registerStatus: string;
+  /** Where it sits in the source document, as printed. */
+  pages: string;
+  /** How the rule was found: parser, model, register, restored, authored. */
+  origin: string;
+  /** Who rewrote this version, when, and why — see `reviseClause`. */
+  revision: { at: Date | null; by: string; reason: string } | null;
+  /**
+   * The wording this version replaced, where there is one.
+   *
+   * Carried because an edited rule with no sight of what it used to say asks
+   * the reader to trust that the change was small. The superseded row survives
+   * verbatim, so showing it costs one query and answers the question.
+   */
+  previous: {
+    title: string;
+    statement: string;
+    rationale: string;
+    requirements: string[];
+    guidance: string[];
+  } | null;
   status: ClauseStatus;
   /**
    * The last time somebody moved this clause's status, if anybody has.
@@ -1039,6 +1076,17 @@ export type LibraryClause = {
    * to go looking for a reason that is one join away.
    */
   lastChange: { at: Date; by: string; reason: string } | null;
+  /**
+   * When this version of the rule entered the library, and who put it there.
+   *
+   * Null for a clause as the document was parsed: that date is the upload's,
+   * it is the same for every rule in the book, and printing it on all of them
+   * would say nothing. Set only where a person put the rule there — published
+   * from the decision register, or rewritten by hand — which is exactly the
+   * case where a reader asks "since when did we require this", because the
+   * answer is not the date on the front of the standard.
+   */
+  added: { at: Date; by: string; fromDecision: boolean } | null;
 };
 
 /**
@@ -1073,14 +1121,53 @@ export async function libraryForDocument(
       id: true,
       title: true,
       statement: true,
+      rationale: true,
+      requirements: true,
+      guidance: true,
       status: true,
+      origin: true,
       ordinal: true,
+      pageStart: true,
+      pageEnd: true,
       sourceRefs: true,
+      authoredAt: true,
+      authoredByName: true,
       section: { select: { numberText: true, headingPath: true, ordinal: true } },
     },
     orderBy: [{ section: { ordinal: "asc" } }, { ordinal: "asc" }],
   });
   if (rows.length === 0) return [];
+
+  // The wording each of these replaced, where it replaced one. `supersededById`
+  // is unique, so this is one row per live clause at most and one query for the
+  // page rather than a walk up each chain.
+  const before = await prisma.clause.findMany({
+    where: { supersededById: { in: rows.map((row) => row.id) } },
+    select: {
+      supersededById: true,
+      title: true,
+      statement: true,
+      rationale: true,
+      requirements: true,
+      guidance: true,
+    },
+  });
+  const previous = new Map(
+    before.flatMap((row) =>
+      row.supersededById
+        ? [[
+            row.supersededById,
+            {
+              title: row.title ?? "",
+              statement: row.statement,
+              rationale: row.rationale,
+              requirements: row.requirements,
+              guidance: row.guidance,
+            },
+          ] as const]
+        : [],
+    ),
+  );
 
   // One query for the whole page rather than one per clause. Newest first, and
   // the first of each id wins, so this is the most recent move of each.
@@ -1100,15 +1187,52 @@ export async function libraryForDocument(
   }
 
   return rows.map((row) => {
-    const register = (row.sourceRefs as { register?: { category?: unknown } } | null)?.register;
+    // The same reader the worker and the export use, so a sharpened or
+    // rewritten clause keeps the category and owner of the register row it
+    // came from rather than losing them to its own `sourceRefs`.
+    const register = registerBlock(row.sourceRefs);
+    const refs = row.sourceRefs as { revision?: Record<string, unknown>; draftId?: unknown } | null;
+    const revision = refs?.revision;
+    const at = typeof revision?.at === "string" ? new Date(revision.at) : null;
+    // `draftId` is written by `applyDraft` and by nothing else, so it is the
+    // one honest test of "this rule came out of the decision register" — the
+    // origin column cannot answer it, because a register row published from a
+    // decision stays `register` on purpose, to keep its category and owner.
+    const fromDecision = typeof refs?.draftId === "string";
     return {
       id: row.id,
       ref: refOf(row.section),
       title: row.title ?? "",
       statement: row.statement,
+      rationale: row.rationale,
+      requirements: row.requirements,
+      guidance: row.guidance,
       category: typeof register?.category === "string" ? register.category : "",
+      registerId: typeof register?.id === "string" ? register.id : "",
+      owner: typeof register?.owner === "string" ? register.owner : "",
+      // The register's own Status column. Not `Clause.status`, and never
+      // printed as though it were.
+      registerStatus: typeof register?.status === "string" ? register.status : "",
+      pages:
+        row.pageStart == null
+          ? ""
+          : row.pageEnd == null || row.pageEnd === row.pageStart
+            ? String(row.pageStart)
+            : `${row.pageStart}\u2013${row.pageEnd}`,
+      origin: row.origin,
+      revision: revision
+        ? {
+            at: at && !Number.isNaN(at.getTime()) ? at : null,
+            by: typeof revision.byName === "string" ? revision.byName : "",
+            reason: typeof revision.reason === "string" ? revision.reason : "",
+          }
+        : null,
+      previous: previous.get(row.id) ?? null,
       status: readClauseStatus(row.status),
       lastChange: latest.get(row.id) ?? null,
+      added: row.authoredAt
+        ? { at: row.authoredAt, by: row.authoredByName, fromDecision }
+        : null,
     };
   });
 }
@@ -1247,4 +1371,227 @@ export async function listPendingDrafts(
     );
   }
   return out;
+}
+
+export class ReviseRefused extends Error {}
+
+/** What an administrator may change about a rule's wording. */
+export type ClausePatch = {
+  title: string;
+  statement: string;
+  rationale: string;
+  requirements: string[];
+  guidance: string[];
+};
+
+/** One clause as it is edited, and as the previous version is read back. */
+export type ClauseWording = ClausePatch;
+
+const LINE_LIMIT = 40;
+
+function tidyLine(value: unknown): string {
+  return String(value ?? "").replace(/\s+/g, " ").trim();
+}
+
+function tidyLines(values: unknown): string[] {
+  const list = Array.isArray(values) ? values : [];
+  return list
+    .map((line) => tidyLine(line).slice(0, 1000))
+    .filter((line) => line.length > 0)
+    .slice(0, LINE_LIMIT);
+}
+
+/** The wording a patch asks for, with every field bounded. */
+function readPatch(patch: Partial<ClausePatch> | undefined): ClausePatch {
+  return {
+    title: tidyLine(patch?.title).slice(0, 200),
+    // Prose keeps its line breaks — a rationale somebody wrote as two
+    // paragraphs is not improved by being flattened — so these are trimmed
+    // rather than collapsed.
+    statement: String(patch?.statement ?? "").trim().slice(0, 4000),
+    rationale: String(patch?.rationale ?? "").trim().slice(0, 4000),
+    requirements: tidyLines(patch?.requirements),
+    guidance: tidyLines(patch?.guidance),
+  };
+}
+
+function sameWording(a: ClausePatch, b: ClausePatch): boolean {
+  return (
+    a.title === b.title &&
+    a.statement === b.statement &&
+    a.rationale === b.rationale &&
+    a.requirements.join("\u0000") === b.requirements.join("\u0000") &&
+    a.guidance.join("\u0000") === b.guidance.join("\u0000")
+  );
+}
+
+/**
+ * Rewrite a rule — as a new version of it, never in place.
+ *
+ * ## Why this is not an UPDATE
+ *
+ * A `Finding` denormalises the clause's ref, title and statement, and *not* its
+ * requirements. Edit a clause in place and the report from six months ago says
+ * "covered" against a clause whose requirements no longer exist anywhere, which
+ * is the one thing an assessment has to be able to answer for. So the old row
+ * stays exactly as it was, keeps its ordinal and stops being judged, and the
+ * new wording is appended at the end of the section's reading order — the same
+ * mechanism a sharpening uses, and the reason `supersededById` exists. See the
+ * note on `Clause.supersededById`.
+ *
+ * The clause reference does not move: it comes from the *section's* number, so
+ * a finding citing SEC-004 and a decision anchored to §9.3 both still land on
+ * the version in force.
+ *
+ * ## Why it is direct, and recorded
+ *
+ * This is the same act as suspending a rule, in a different clothes: it changes
+ * what every future assessment in this organisation is measured against. So it
+ * is an administrator's, it asks for a reason, and the reason is stored on the
+ * new row beside who wrote it and when. The pair of rows is the record — the
+ * previous wording survives verbatim as the superseded clause, which is a
+ * fuller history than a change log of fields could give.
+ *
+ * It deliberately does **not** go through the decision register. The register
+ * is how a standard is promoted *into* the library; a standard already in the
+ * library never travels back the other way.
+ */
+export async function reviseClause(
+  userId: string,
+  clauseId: string,
+  patch: Partial<ClausePatch> | undefined,
+  reason: string,
+  byName: string,
+): Promise<{ clauseId: string; clauseRef: string; title: string }> {
+  const why = String(reason ?? "").trim();
+  if (!why) {
+    throw new ReviseRefused("Say why the wording is changing — the record keeps it.");
+  }
+
+  const clause = await prisma.clause.findUnique({
+    where: { id: clauseId },
+    select: {
+      id: true,
+      sectionId: true,
+      title: true,
+      statement: true,
+      rationale: true,
+      requirements: true,
+      guidance: true,
+      pageStart: true,
+      pageEnd: true,
+      origin: true,
+      status: true,
+      sourceRefs: true,
+      supersededById: true,
+      sourceFindingId: true,
+      sourceRunId: true,
+      section: {
+        select: {
+          numberText: true,
+          headingPath: true,
+          document: { select: { organisationId: true } },
+        },
+      },
+    },
+  });
+  if (!clause) throw new ReviseRefused("That clause is no longer in the library.");
+
+  const organisationId = clause.section.document.organisationId;
+  const membership = await requireMembership(userId, organisationId);
+  if (!canManageStandards(membership.role)) throw new ReviseRefused(REFUSED);
+
+  if (clause.supersededById) {
+    throw new ReviseRefused(
+      "That clause has already been replaced by a later version. Open the one that replaced it.",
+    );
+  }
+
+  const wanted = readPatch(patch);
+  if (!wanted.statement) {
+    throw new ReviseRefused(
+      "A rule needs a statement — it is what a design is judged against when no requirement is " +
+        "specific enough to carry the verdict.",
+    );
+  }
+  const current: ClausePatch = {
+    title: clause.title ?? "",
+    statement: clause.statement,
+    rationale: clause.rationale,
+    requirements: clause.requirements,
+    guidance: clause.guidance,
+  };
+  if (sameWording(wanted, current)) {
+    throw new ReviseRefused("Nothing was changed, so there is no new version to record.");
+  }
+
+  const register = registerBlock(clause.sourceRefs);
+  const newId = randomUUID();
+
+  await prisma.$transaction(async (tx) => {
+    // Appended rather than written at the old ordinal, exactly as a sharpening
+    // is: the partial unique index keeps one live clause per ordinal, and
+    // appending means it never sees two mid-transaction.
+    const last = await tx.clause.findFirst({
+      where: { sectionId: clause.sectionId },
+      orderBy: { ordinal: "desc" },
+      select: { ordinal: true },
+    });
+
+    await tx.clause.create({
+      data: {
+        id: newId,
+        sectionId: clause.sectionId,
+        ordinal: (last?.ordinal ?? 0) + 1,
+        title: wanted.title,
+        statement: wanted.statement,
+        rationale: wanted.rationale,
+        requirements: wanted.requirements,
+        guidance: wanted.guidance,
+        pageStart: clause.pageStart,
+        pageEnd: clause.pageEnd,
+        // "register" where the rule came from a register row, so the library
+        // and the worker's `register_of` keep reading it as one. Flipping it to
+        // "authored" is how a rewritten rule would lose its category and owner.
+        origin: register ? "register" : "authored",
+        // Carried forward: this is the same rule said differently, and the
+        // organisation's decision about whether to require it has not changed.
+        // Without this, rewriting a suspended rule would quietly switch it back
+        // on for the next assessment.
+        status: clause.status,
+        sourceRefs: {
+          // The parse's own refs, so the parts that still come from the
+          // document can be traced to their lines.
+          inherited: (clause.sourceRefs ?? null) as Prisma.InputJsonValue,
+          ...(register ? { register } : {}),
+          // Named for what happened: a person rewrote this, which is not the
+          // same event as a model sharpening it from a finding.
+          revisedFrom: clause.id,
+          revision: { reason: why.slice(0, 2000), byName: byName.slice(0, 200), at: new Date().toISOString() },
+        } as Prisma.InputJsonValue,
+        // Kept so an authored clause does not lose the finding it came from
+        // the first time somebody corrects a typo in it.
+        sourceFindingId: clause.sourceFindingId,
+        sourceRunId: clause.sourceRunId,
+        authoredByName: byName.slice(0, 200),
+        authoredAt: new Date(),
+      },
+    });
+
+    // Conditional, so two administrators saving at once produce one new
+    // version: the loser matches nothing and the transaction rolls back.
+    const marked = await tx.clause.updateMany({
+      where: { id: clause.id, supersededById: null },
+      data: { supersededById: newId },
+    });
+    if (marked.count !== 1) {
+      throw new ReviseRefused("Somebody edited that clause first. Open it again.");
+    }
+  });
+
+  return {
+    clauseId: newId,
+    clauseRef: clause.section.numberText ?? "",
+    title: wanted.title || clause.title || "",
+  };
 }

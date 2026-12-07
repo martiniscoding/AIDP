@@ -63,8 +63,20 @@ const LABEL: Record<string, string> = {
  * does it on every authenticated request, and for the same reason — the work is
  * idempotent, bounded, and has nowhere better to live.
  */
-export default async function RequestsPage() {
+export default async function RequestsPage({
+  searchParams,
+}: {
+  // A Promise in this version of Next, so it has to be awaited before it reads.
+  searchParams: Promise<{ new?: string }>;
+}) {
   const { organisation } = await requireWorkspace();
+
+  // `?new=1` means somebody pressed "Start a project" on the home page and
+  // asked for the form, not for this list. Opening the modal on arrival saves
+  // them pressing a second button to be shown the thing they already asked
+  // for. The page is `force-dynamic` already, so reading a search param costs
+  // nothing it was not paying.
+  const openOnArrival = (await searchParams).new === "1";
 
   // Before the read, so anything it starts is reflected in what is drawn.
   // Never throws — see advanceSubmitted — because a page that cannot render
@@ -83,7 +95,7 @@ export default async function RequestsPage() {
         eyebrow="Governance"
         title="Architecture requests"
         lede="Answer the intake questions and the platform checks the design against your standards, without waiting for anyone to upload anything."
-        action={<NewRequest />}
+        action={<NewRequest defaultOpen={openOnArrival} />}
       />
 
       {requests.length === 0 ? (

@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@/lib/branding";
 import type { Composed } from "../mailer";
 import { button, facts, greeting, note, para, shell, urlFallback } from "./shell";
 
@@ -26,6 +27,12 @@ import { button, facts, greeting, note, para, shell, urlFallback } from "./shell
  */
 
 export type AssessmentFailedInput = {
+  /**
+   * What this customer calls the product, captured when the message was
+   * written. Absent on a row queued before branding existed, which reads as
+   * ours — see `brand` below.
+   */
+  brand?: string;
   recipientName: string;
   reference: string;
   title: string;
@@ -36,6 +43,7 @@ export type AssessmentFailedInput = {
 };
 
 export function assessmentFailedMail(input: AssessmentFailedInput): Composed {
+  const brand = input.brand?.trim() || PRODUCT_NAME;
   const reference = input.reference.trim() || "Your request";
   const title = input.title.trim() || "Untitled request";
   const reason = input.reason.trim();
@@ -59,10 +67,11 @@ export function assessmentFailedMail(input: AssessmentFailedInput): Composed {
     "If the reason above does not make sense, your architecture team can see",
     "the full trace against this request.",
     "",
-    "— AIDP",
+    `— ${brand}`,
   ].join("\n");
 
   const html = shell({
+    brand,
     preheader: reason
       ? `${reference} stopped: ${reason}`
       : `${reference} stopped before it could be assessed.`,

@@ -36,13 +36,22 @@ import { newRequest } from "../actions";
  *
  * The trigger stays mounted while the modal is up. Unmounting it reflowed the
  * header the moment the form opened, and left nothing to return focus to.
+ *
+ * `defaultOpen` is how the home page's "Start a project" arrives already asking
+ * for the form: it lands on `?new=1`, and the list page turns that into this.
+ * The param is dropped on the way out — see `close` — so that going back, or
+ * reloading, does not reopen a form the person has just dismissed.
  */
-export function NewRequest() {
+export function NewRequest({ defaultOpen = false }: { defaultOpen?: boolean }) {
   const router = useRouter();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const panel = useRef<HTMLDivElement | null>(null);
+  // Whether the URL still carries the `?new=1` that opened this. Cleared the
+  // first time it is dropped, so a later open-and-close does not keep
+  // rewriting an address that is already clean.
+  const fromUrl = useRef(defaultOpen);
 
   /**
    * Refused while the submission is in flight.
@@ -56,7 +65,14 @@ export function NewRequest() {
     if (pending) return;
     setOpen(false);
     setError(null);
-  }, [pending]);
+    if (fromUrl.current) {
+      fromUrl.current = false;
+      // `replace`, not `push`: the address that asked for the form should not
+      // become a step Back returns to. Scrolling is left alone because the
+      // list underneath has not moved.
+      router.replace("/dashboard/requests", { scroll: false });
+    }
+  }, [pending, router]);
 
   // A modal owns keyboard focus until it closes, then returns it to the control
   // that opened it — the trigger, which is still mounted precisely so it can be
@@ -133,7 +149,7 @@ export function NewRequest() {
         )}
       >
         <FilePlus2 size={15} aria-hidden="true" />
-        New request
+        New project
       </button>
 
       {open && (

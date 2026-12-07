@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Coins, UserRound, UsersRound } from "lucide-react";
 import { requireOwnerWorkspace } from "@/lib/access/gate";
 import { list } from "@/lib/access/roster";
+import { loadBranding } from "@/lib/branding-store";
 import { formatTokens, organisationSpend } from "@/lib/access/usage";
 import { PeopleTable } from "./PeopleTable";
 import { ImportPanel } from "./ImportPanel";
@@ -27,9 +28,10 @@ export const metadata: Metadata = {
  */
 export default async function PeoplePage() {
   const access = await requireOwnerWorkspace();
-  const [people, spend] = await Promise.all([
+  const [people, spend, brand] = await Promise.all([
     list(access.organisation.id),
     organisationSpend(access.organisation.id),
+    loadBranding(access.organisation.id),
   ]);
 
   const admitted = people.filter(
@@ -49,7 +51,8 @@ export default async function PeoplePage() {
         title="People"
         lede={
           <>
-            Everyone at {access.organisation.name} who can use AIDP. Load your staff
+            Everyone at {access.organisation.name} who can use {brand.name}. Load your
+            staff
             list, then admit the people who need access — nobody gets in until you
             say so.
           </>

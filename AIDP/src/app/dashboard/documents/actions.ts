@@ -14,13 +14,16 @@ import { isOutcome } from "@/lib/ingest/outcomes-vocabulary";
 import {
   NotApplicable,
   NotSharpenable,
+  ReviseRefused,
   StatusRefused,
   applyDraft,
   approveDraft,
   discardDraft,
   requestDraft,
+  reviseClause,
   setClauseStatus,
   unapproveDraft,
+  type ClausePatch,
 } from "@/lib/ingest/standards";
 import { removeDocument } from "@/lib/ingest/documents";
 import { EditRefused, applyEdit, type FindingPatch } from "@/lib/ingest/finding-edits";
@@ -1352,6 +1355,54 @@ export async function setClauseStatusAction(
       return { ok: false, message: "You do not have access to that clause." };
     }
     return { ok: false, message: "Could not change that clause." };
+  }
+}
+
+/**
+ * Rewrite a rule in the library.
+ *
+ * The write is `reviseClause`, which appends a new version and retires the old
+ * one rather than updating it in place — a report already written has to keep
+ * meaning what it said. This is the gate in front of it and nothing more: the
+ * refusals, the access check and the reason are all enforced there, because a
+ * Server Action accepts a direct POST and the screen is not the control.
+ */
+export async function reviseClauseAction(
+  clauseId: string,
+  patch: Partial<ClausePatch>,
+  reason: string,
+): Promise<ActionResult> {
+  try {
+    const user = await requireUser();
+    if (typeof clauseId !== "string" || !clauseId) {
+      return { ok: false, message: "That clause is no longer in the library." };
+    }
+
+    const { clauseRef, title } = await reviseClause(
+      user.id,
+      clauseId,
+      patch,
+      typeof reason === "string" ? reason : "",
+      user.name || user.email,
+    );
+
+    const path = await standardPathOf(clauseId);
+    if (path) revalidatePath(path);
+
+    const named = clauseRef || title || "That rule";
+    return {
+      ok: true,
+      message: `${named} is updated. The next assessment judges the new wording; reports already written keep the old one.`,
+    };
+  } catch (error) {
+    if (error instanceof ReviseRefused) return { ok: false, message: error.message };
+    if (error instanceof NotAMember || error instanceof NoAccess) {
+      return { ok: false, message: "You do not have access to that clause." };
+    }
+    if (isUniqueViolation(error)) {
+      return { ok: false, message: "Somebody edited that clause first. Open it again." };
+    }
+    return { ok: false, message: "Could not save that wording." };
   }
 }
 

@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@/lib/branding";
 import type { Composed } from "../mailer";
 import { button, facts, greeting, note, para, shell, urlFallback } from "./shell";
 
@@ -31,6 +32,12 @@ import { button, facts, greeting, note, para, shell, urlFallback } from "./shell
  */
 
 export type ReviewRequestedInput = {
+  /**
+   * What this customer calls the product, captured when the message was
+   * written. Absent on a row queued before branding existed, which reads as
+   * ours — see `brand` below.
+   */
+  brand?: string;
   /** The architect being asked. */
   recipientName: string;
   reference: string;
@@ -48,6 +55,7 @@ export type ReviewRequestedInput = {
 };
 
 export function reviewRequestedMail(input: ReviewRequestedInput): Composed {
+  const brand = input.brand?.trim() || PRODUCT_NAME;
   const reference = input.reference.trim() || "A request";
   const title = input.title.trim() || "Untitled request";
   const from = input.requestedByName.trim() || "someone in your organisation";
@@ -79,10 +87,11 @@ export function reviewRequestedMail(input: ReviewRequestedInput): Composed {
     "That suggestion is the brief's Step 5 rule applied to the findings. The",
     "decision is yours.",
     "",
-    "— AIDP",
+    `— ${brand}`,
   ].join("\n");
 
   const html = shell({
+    brand,
     preheader: summary
       ? `${reference} from ${from}: ${summary}.`
       : `${reference} from ${from} has been assessed and needs a decision.`,

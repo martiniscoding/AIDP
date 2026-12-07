@@ -13,10 +13,12 @@ import {
   latestProjectRun,
   projectDesigns,
 } from "@/lib/ingest/projects";
+import { collaboratorCandidates, listCollaborators } from "@/lib/ingest/collaborators";
 import { UploadZone } from "../../documents/UploadZone";
 import { PipelineBadge } from "../../documents/PipelineStatus";
 import { PipelineWatcher } from "../../documents/PipelineWatcher";
 import { AssessProject, type ProjectRunSummary } from "./AssessProject";
+import { Collaborators } from "./Collaborators";
 import { DesignResult } from "./DesignResult";
 import { ProjectSettings } from "./ProjectSettings";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -52,6 +54,15 @@ export default async function ProjectPage({
   const designs = await projectDesigns(access.organisation.id, id);
   const archived = project.status !== "active";
   const mayEdit = canEditProject(access, project);
+
+  // Who else is told about this work. The candidate list is everybody with an
+  // account here, and it is fetched for a reader who cannot change it too: the
+  // panel is theirs or not, but the names already on the list are shown either
+  // way — see the note on Collaborators.
+  const [collaborators, candidates] = await Promise.all([
+    listCollaborators(access.organisation.id, id),
+    collaboratorCandidates(access.organisation.id),
+  ]);
 
   // The project's own assessment, which is separate from its designs' runs.
   const projectRun = await latestProjectRun(access.organisation.id, id);
@@ -126,6 +137,13 @@ export default async function ProjectPage({
       />
 
       {mayEdit && <ProjectSettings project={project} />}
+
+      <Collaborators
+        projectId={project.id}
+        collaborators={collaborators}
+        candidates={candidates}
+        mayEdit={mayEdit}
+      />
 
       {/* Before the designs: the project is the unit of work, and its own
           assessment is the one a reviewer wants. A design's run stays

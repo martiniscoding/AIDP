@@ -24,12 +24,33 @@ import { reportUrl, requestUrl } from "./links";
  *
  * ## Recipients, today
  *
- * The requestor, resolved from `requestedById`, and — for a report that needs a
- * decision — everybody in the organisation who is allowed to take one. The
- * brief names an *assigned* architect, which this schema cannot yet produce:
+ * The requestor, resolved from `requestedById`; everybody on the project's own
+ * list of people to keep informed; and — for a report that needs a decision —
+ * everybody in the organisation who is allowed to take one. The brief names an
+ * *assigned* architect, which this schema cannot yet produce:
  * `ReviewAssignment` is migrated and no code writes it. Until something does,
  * asking everyone who could decide is the honest approximation, and it is the
  * one place that changes when assignment arrives.
+ *
+ * ## Why collaborators get five of the six kinds and not all six
+ *
+ * `review_requested` is the exception, and deliberately. The other five are
+ * news — received, ready, reported, failed, decided — and a project's team is
+ * owed all of it. That one is a request for an act only an architect or an
+ * administrator may perform, and sending it to a member would ask them to
+ * approve something they will find they cannot. A collaborator who *is* an
+ * architect still gets it, through `deciders`, which is their membership
+ * talking rather than the project's list. See ProjectCollaborator: that list
+ * confers no authority, and the mail should not imply any.
+ *
+ * ## No `recipientName` on any payload here
+ *
+ * Every piece of news now goes to several people, and `enqueue()` writes each
+ * recipient their own greeting from their own `Recipient` — the note there says
+ * so. A name on the payload would be the *requestor's*, and it is the fallback
+ * enqueue reaches for when a recipient has none: a collaborator whose account
+ * has no name filled in would be greeted as the person who filed the request.
+ * `review_requested` has worked this way since it was written.
  */
 
 /** What every message about a request needs to know. */
@@ -44,6 +65,12 @@ type Subject = {
    *  tells one cycle from the next — see `dedupeKeyFor`. */
   runId: string | null;
   requestor: Recipient;
+  /**
+   * The requestor, plus everybody on the project's list. Already deduplicated,
+   * and already stripped of anyone with no address — see `audience`. This is
+   * what the requestor-facing kinds are sent to.
+   */
+  audience: Recipient[];
 };
 
 async function subject(requestId: string): Promise<Subject | null> {
@@ -57,10 +84,19 @@ async function subject(requestId: string): Promise<Subject | null> {
       requestedById: true,
       requestedByName: true,
       runId: true,
+      projectId: true,
       requestedBy: { select: { email: true, name: true } },
     },
   });
   if (!request) return null;
+
+  const requestor: Recipient = {
+    // Null when the account has since been deleted. enqueue() records that
+    // as `skipped` rather than dropping it.
+    email: request.requestedBy?.email ?? null,
+    userId: request.requestedById,
+    name: request.requestedBy?.name || request.requestedByName,
+  };
 
   return {
     id: request.id,
@@ -70,14 +106,82 @@ async function subject(requestId: string): Promise<Subject | null> {
     requestedById: request.requestedById,
     requestedByName: request.requestedByName,
     runId: request.runId,
-    requestor: {
-      // Null when the account has since been deleted. enqueue() records that
-      // as `skipped` rather than dropping it.
-      email: request.requestedBy?.email ?? null,
-      userId: request.requestedById,
-      name: request.requestedBy?.name || request.requestedByName,
-    },
+    requestor,
+    audience: audience(requestor, await projectRecipients(request.projectId)),
   };
+}
+
+/**
+ * The colleagues a project is kept informed of.
+ *
+ * A project's list is a cc list and nothing more — it grants no access, which
+ * is the note on ProjectCollaborator. What it buys is the thing a submission
+ * could not express before: the three other people delivering this piece of
+ * work, who used to hear nothing unless one of them happened to have filed it.
+ *
+ * Resolved here, at the moment the news happens, rather than at send: the list
+ * is what it was when the thing occurred, which is the same stance
+ * Notification.toEmail takes about the address itself. Somebody added to a
+ * project tomorrow is not owed yesterday's mail.
+ *
+ * Returns an empty list on any failure, like everything else in this file —
+ * nothing here may throw.
+ *
+ * ## Somebody added to live work is caught up, once
+ *
+ * `dedupeKey` is per recipient, so a colleague added to a project halfway
+ * through gets whatever is announced next and nothing that has stopped being
+ * announced. In practice that is the news that is still true: `ready_to_assess`
+ * and `report_ready` are re-announced by the sweeps for as long as the request
+ * sits in that state, and the rest fire once from the act that caused them. So
+ * a newcomer hears about work that is waiting and is not sent a month of
+ * history. They cannot be sent any of it twice — that is the index's job, and
+ * scripts/verify-collaborators.mts holds the case.
+ */
+async function projectRecipients(projectId: string | null): Promise<Recipient[]> {
+  if (!projectId) return [];
+  try {
+    const rows = await prisma.projectCollaborator.findMany({
+      where: { projectId },
+      select: { userId: true, user: { select: { email: true, name: true } } },
+    });
+    return rows.map((row) => ({
+      email: row.user?.email ?? null,
+      userId: row.userId,
+      name: row.user?.name ?? "",
+    }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * One list of people, each of them once.
+ *
+ * Deduplicated by address, because that is what a duplicate means to a reader:
+ * the requestor who is also on the project's list is one person and is owed one
+ * mail. `dedupeKey` would catch it at the database — the key is keyed on the
+ * address — but it would catch it as a conflict inside a single `createMany`,
+ * which is a worse place to discover something this file already knows.
+ *
+ * An unaddressed recipient is dropped rather than kept. enqueue() records a
+ * missing address as `skipped`, which is the right record for somebody who was
+ * *owed* the message — the requestor whose account has gone. A collaborator
+ * row cannot be in that state at all: it cascades with the account, so an
+ * address missing here is a race, not a fact worth a row.
+ */
+function audience(requestor: Recipient, extra: Recipient[]): Recipient[] {
+  const out: Recipient[] = [requestor];
+  const seen = new Set(
+    requestor.email ? [requestor.email.trim().toLowerCase()] : [],
+  );
+  for (const person of extra) {
+    const key = person.email?.trim().toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(person);
+  }
+  return out;
 }
 
 /**
@@ -122,12 +226,11 @@ export async function notifySubmissionReceived(requestId: string): Promise<void>
       organisationId: it.organisationId,
       requestId: it.id,
       kind: "submission_received",
-      recipients: [it.requestor],
+      recipients: it.audience,
       payload: {
         reference: it.reference,
         title: it.title,
         url: requestUrl(it.id),
-        recipientName: it.requestor.name ?? "",
       },
     });
   } catch {
@@ -156,12 +259,11 @@ export async function notifyReadyToAssess(requestId: string): Promise<void> {
       // a second time. By then `runId` holds the run that failed, which is
       // what tells the second arrival from the first.
       dedupeSalt: it.runId ?? "first",
-      recipients: [it.requestor],
+      recipients: it.audience,
       payload: {
         reference: it.reference,
         title: it.title,
         url: requestUrl(it.id),
-        recipientName: it.requestor.name ?? "",
       },
     });
   } catch {
@@ -217,14 +319,13 @@ export async function notifyReportReady(requestId: string): Promise<void> {
       // One message per run. Reassessing produces a new report, and the
       // requestor is owed it.
       dedupeSalt: it.runId,
-      recipients: [it.requestor],
+      recipients: it.audience,
       payload: {
         reference: it.reference,
         title: it.title,
         summary,
         unsettled: routing?.unsettled ?? 0,
         url: reportUrl(it.id),
-        recipientName: it.requestor.name ?? "",
       },
     });
 
@@ -273,13 +374,12 @@ export async function notifyAssessmentFailed(requestId: string, reason: string):
       // Failures before an assessment has opened have no run to key on; those
       // are the two `advanceSubmitted` raises, and they end the same cycle.
       dedupeSalt: it.runId ?? "pre-assessment",
-      recipients: [it.requestor],
+      recipients: it.audience,
       payload: {
         reference: it.reference,
         title: it.title,
         reason,
         url: requestUrl(it.id),
-        recipientName: it.requestor.name ?? "",
       },
     });
   } catch {
@@ -342,7 +442,7 @@ export async function notifyDecisionRecorded(
       requestId: it.id,
       kind: "decision_recorded",
       dedupeSalt: outcome.id,
-      recipients: [it.requestor],
+      recipients: it.audience,
       payload: {
         reference: it.reference,
         title: it.title,
@@ -352,7 +452,6 @@ export async function notifyDecisionRecorded(
         reason: outcome.note,
         decidedByName: outcome.decidedByName,
         url: reportUrl(it.id),
-        recipientName: it.requestor.name ?? "",
       },
     });
   } catch {

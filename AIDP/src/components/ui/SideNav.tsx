@@ -7,7 +7,7 @@ import {
   Activity,
   BookMarked,
   Building2,
-  ClipboardList,
+  FolderOpen,
   Gavel,
   House,
   Mail,
@@ -45,7 +45,7 @@ import { cn } from "@/lib/cn";
  */
 const ICONS = {
   home: House,
-  requests: ClipboardList,
+  projects: FolderOpen,
   criteria: SlidersHorizontal,
   library: BookMarked,
   decisions: Gavel,
@@ -74,12 +74,18 @@ export type NavGroup = {
 export function SideNav({
   brandHref,
   badge,
+  brandName,
+  brandLogoSrc,
   groups,
   children,
 }: {
   brandHref: string;
   /** A word beside the mark, for a shell that is not the customer's own. */
   badge?: string;
+  /** The customer's own name and logo, when they have set them. Left out by
+   *  the operator console, which is ours and says so. */
+  brandName?: string;
+  brandLogoSrc?: string | null;
   groups: NavGroup[];
   /** The bottom corner of the rail — sign out, in practice. */
   children?: React.ReactNode;
@@ -130,7 +136,7 @@ export function SideNav({
             across the top of the shell, and only a shared height keeps them
             on it. See --spacing-chrome. */}
         <div className="flex h-chrome items-center gap-2 border-b border-rail-ink/10 px-5">
-          <Logo tone="rail" href={brandHref} />
+          <Logo tone="rail" href={brandHref} name={brandName} logoSrc={brandLogoSrc} />
           {badge && (
             <span className="rounded-full border border-rail-marker/40 bg-rail-ink/8 px-2 py-0.5 text-[10.5px] font-medium tracking-wide text-rail-marker">
               {badge}

@@ -1,4 +1,6 @@
+import type { Metadata } from "next";
 import { requireWorkspace } from "@/lib/access/gate";
+import { loadBranding } from "@/lib/branding-store";
 import { SideNav, type NavGroup } from "@/components/ui/SideNav";
 import { TopBar } from "@/components/ui/TopBar";
 import { SignOutButton } from "./SignOutButton";
@@ -21,6 +23,26 @@ import { SessionTimeout } from "@/components/auth/SessionTimeout";
  * top: see SideNav. All this layout owns is which destinations exist for this
  * person, and the one column of page the rail leaves.
  */
+
+/**
+ * The tab's own name, which is the customer's too.
+ *
+ * This overrides the root layout's `%s · AIDP` for everything under
+ * /dashboard, so a page that sets `title: "Profile"` reads "Profile · Acme" in
+ * somebody's tab bar and in a bookmark. Only inside the shell: the marketing
+ * and sign-in pages keep the root template, because they have no organisation
+ * to ask about.
+ *
+ * `requireWorkspace` is memoised per render pass, so this costs nothing the
+ * layout below was not already paying.
+ */
+export async function generateMetadata(): Promise<Metadata> {
+  const { organisation } = await requireWorkspace();
+  const { name } = await loadBranding(organisation.id);
+  return {
+    title: { template: `%s · ${name}`, default: name },
+  };
+}
 export default async function DashboardLayout({
   children,
 }: {
@@ -32,6 +54,9 @@ export default async function DashboardLayout({
   const access = await requireWorkspace();
 
   const { user, organisation, isOwner } = access;
+  // What this shell is called and what mark it wears. Everyone in the
+  // organisation sees whatever its administrator set — see src/lib/branding.ts.
+  const branding = await loadBranding(organisation.id);
   const initials =
     (user.name || user.email)
       .split(/[\s@.]+/)
@@ -55,14 +80,14 @@ export default async function DashboardLayout({
         // pointed at the same screen and only raised the question of how the
         // two differed.
         { href: "/dashboard", label: "Home", icon: "home" },
-        // Second, and above the library: filing one is the thing most people
+        // Second, and above the library: starting one is the thing most people
         // come here to do, and the library is an administrator's shelf.
-        { href: "/dashboard/requests", label: "Requests", icon: "requests" },
+        { href: "/dashboard/requests", label: "Projects", icon: "projects" },
         { href: "/dashboard/documents", label: "Reference Library", icon: "library" },
         { href: "/dashboard/decisions", label: "Decisions", icon: "decisions" },
         // Readable by everyone, changeable by an administrator — so it sits in
-        // Workspace rather than under Admin Tools. What a request will be
-        // measured by is not a secret from the person filing it.
+        // Workspace rather than under Admin Tools. What a project will be
+        // measured by is not a secret from the person starting it.
         { href: "/dashboard/criteria", label: "Significance", icon: "criteria" },
       ],
     },
@@ -88,7 +113,12 @@ export default async function DashboardLayout({
     <div className="app-shell flex min-h-svh">
       <SessionTimeout />
 
-      <SideNav brandHref="/dashboard" groups={groups}>
+      <SideNav
+        brandHref="/dashboard"
+        brandName={branding.name}
+        brandLogoSrc={branding.logoSrc}
+        groups={groups}
+      >
         <SignOutButton />
       </SideNav>
 

@@ -15,6 +15,7 @@ import { PipelineBadge } from "./PipelineStatus";
 import { PipelineWatcher } from "./PipelineWatcher";
 import { ReadyTick, UploadZone } from "./UploadZone";
 import { RemoveStandard } from "./RemoveStandard";
+import { ExportStandards } from "./ExportStandards";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { StatCard } from "@/components/ui/StatCard";
 
@@ -99,6 +100,10 @@ export default async function DocumentsPage() {
         // would be refused, which reads as a rule rather than a fault.
         canUpload={isOwner}
         lockedNote="Only an administrator can add standards. Ask yours if something is missing."
+        // Reading the library out is offered to everyone. What a design is
+        // measured against is not an administrator's secret, and the people
+        // who have to answer for a breach are the ones who ask for the list.
+        exportable={references.length > 0}
       />
 
       {/* Designs used to sit beside the standards here. They moved into
@@ -139,6 +144,7 @@ function Group({
   empty,
   canUpload,
   lockedNote,
+  exportable = false,
 }: {
   icon: React.ReactNode;
   title: string;
@@ -149,6 +155,8 @@ function Group({
   empty: string;
   canUpload: boolean;
   lockedNote?: string;
+  /** Whether to offer the whole shelf as a workbook. */
+  exportable?: boolean;
 }) {
   const chunks = documents.reduce((n, d) => n + d._count.chunks, 0);
   const review = documents.reduce((n, d) => n + d.issues.high, 0);
@@ -179,12 +187,20 @@ function Group({
           <p className="mt-0.5 text-[12.5px] text-ink/64">{blurb}</p>
         </div>
         {documents.length > 0 && (
-          <span className="shrink-0 text-right text-[11.5px] leading-tight text-ink/62">
-            <span className="text-ink/78">{documents.length}</span> doc
-            {documents.length === 1 ? "" : "s"}
-            <br />
-            {chunks} chunks
-          </span>
+          <div className="flex shrink-0 items-center gap-3">
+            <span className="text-right text-[11.5px] leading-tight text-ink/62">
+              <span className="text-ink/78">{documents.length}</span> doc
+              {documents.length === 1 ? "" : "s"}
+              <br />
+              {chunks} chunks
+            </span>
+            {exportable && (
+              <ExportStandards
+                label="Export all"
+                title="Download every standard and its clauses as a spreadsheet"
+              />
+            )}
+          </div>
         )}
       </header>
 

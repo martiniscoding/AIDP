@@ -1,3 +1,4 @@
+import { PRODUCT_NAME } from "@/lib/branding";
 import { escapeHtml } from "../html";
 
 /**
@@ -10,7 +11,17 @@ import { escapeHtml } from "../html";
  * stripped, nothing is loaded from a server because images are blocked by
  * default, and none of that is interesting enough to retype per message. One
  * frame also means the day somebody wants AIDP's mail to carry a customer's
- * colours is one file, not a search.
+ * colours is one file, not a search. That day came for the name: `brand` below
+ * is the eyebrow over every heading, and it is the customer's whenever they
+ * have set one.
+ *
+ * ## Why the name and not the logo
+ *
+ * The same sentence two paragraphs up is the reason: nothing is loaded from a
+ * server, because mail clients block remote images by default. A logo in here
+ * would be an empty box for most readers, and our own logo route is behind a
+ * session an inbox does not have. A branded word that always renders beats a
+ * branded picture that usually does not.
  *
  * ## Every helper escapes
  *
@@ -87,6 +98,9 @@ export function note(text: string): string {
 }
 
 export type ShellInput = {
+  /** The eyebrow over the heading. The customer's name for the product when
+   *  they have set one, ours otherwise. */
+  brand?: string;
   /** The inbox preview line. Hidden in the body itself. */
   preheader: string;
   /** The <title>, and what the message is about. */
@@ -99,6 +113,9 @@ export type ShellInput = {
 };
 
 export function shell(input: ShellInput): string {
+  // A blank is not a brand. An older queued row carries no `brand` at all, and
+  // it should still read as the product rather than as a gap.
+  const brand = input.brand?.trim() || PRODUCT_NAME;
   const footer = input.footer
     ? `
             <tr>
@@ -124,7 +141,7 @@ export function shell(input: ShellInput): string {
                  style="max-width:520px;background:#ffffff;border:1px solid #e3e8ef;border-radius:10px;">
             <tr>
               <td style="padding:28px 28px 8px 28px;font-family:${SANS};">
-                <p style="margin:0 0 4px 0;font-size:13px;letter-spacing:0.08em;text-transform:uppercase;color:${MUTED};">AIDP</p>
+                <p style="margin:0 0 4px 0;font-size:13px;letter-spacing:0.08em;text-transform:uppercase;color:${MUTED};">${escapeHtml(brand)}</p>
                 <h1 style="margin:0;font-size:20px;line-height:1.35;color:${INK};font-weight:600;">${escapeHtml(input.heading)}</h1>
               </td>
             </tr>

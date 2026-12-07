@@ -4,7 +4,9 @@ import { load } from "@/lib/access/profile";
 import { load as loadCredential } from "@/lib/access/credentials";
 import { secretsConfigured } from "@/lib/access/secrets";
 import { openrouterModels } from "@/lib/access/model-catalogue";
+import { loadBranding } from "@/lib/branding-store";
 import { ProfileForm } from "./ProfileForm";
+import { Branding } from "./Branding";
 import { ModelKey } from "./ModelKey";
 import { PageHeader } from "@/components/ui/PageHeader";
 
@@ -25,10 +27,11 @@ export default async function ProfilePage() {
   // Alongside the two database reads rather than after them: the catalogue is a
   // third-party fetch, cached for an hour, and it never rejects — see
   // model-catalogue.ts. An empty list leaves the form with a text box.
-  const [profile, credential, models] = await Promise.all([
+  const [profile, credential, models, branding] = await Promise.all([
     load(access.organisation.id),
     loadCredential(access.organisation.id),
     openrouterModels(),
+    loadBranding(access.organisation.id),
   ]);
 
   return (
@@ -37,13 +40,22 @@ export default async function ProfilePage() {
         title="Profile"
         lede={
           <>
-            Your company&rsquo;s details and the model key your assessments run on. Only
-            administrators can change these.
+            Your company&rsquo;s details, how the product is branded for your staff, and
+            the model key your assessments run on. Only administrators can change
+            these.
           </>
         }
       />
 
       <ProfileForm profile={profile} />
+
+      {/* `named` rather than the name itself: the form needs to know whether
+          they have set one, so a blank box reads as "not set" instead of
+          looking as though somebody typed "AIDP" into it. */}
+      <Branding
+        name={branding.named ? branding.name : ""}
+        logoSrc={branding.logoSrc}
+      />
 
       <ModelKey
         credential={credential}

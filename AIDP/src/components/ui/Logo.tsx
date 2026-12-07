@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { cn } from "@/lib/cn";
+import { PRODUCT_NAME } from "@/lib/branding";
 
 /**
  * `ink` for the light surfaces, `light` for the deep navy anchors. The mark
@@ -126,14 +127,30 @@ const WORDMARK: Record<LogoTone, string> = {
   rail: "text-rail-ink",
 };
 
+/**
+ * The lockup, which is ours by default and the customer's when they have said
+ * otherwise.
+ *
+ * `name` and `logoSrc` both default to AIDP's own, so every existing caller —
+ * the marketing pages, sign-in, the operator console — is unchanged and stays
+ * AIDP. Only the authenticated shell passes anything, and only when the
+ * organisation has set it. See src/lib/branding.ts for what is branded and
+ * what deliberately is not.
+ */
 export function Logo({
   className,
   href = "/",
   tone = "ink",
+  name = PRODUCT_NAME,
+  logoSrc = null,
 }: {
   className?: string;
   href?: string;
   tone?: LogoTone;
+  /** The wordmark beside the mark. */
+  name?: string;
+  /** A customer's own logo, which replaces the drawn mark entirely. */
+  logoSrc?: string | null;
 }) {
   // A lift, not a skew or a spin. The mark is a stack read in projection, and
   // any transform that is not parallel to the page breaks the projection —
@@ -147,9 +164,23 @@ export function Logo({
         "group inline-flex items-center gap-2.5 rounded-md",
         className,
       )}
-      aria-label="AIDP home"
+      aria-label={`${name} home`}
     >
-      {tone === "rail" ? (
+      {logoSrc ? (
+        /* A plain `img`, not `next/image`. The source is a dynamic route whose
+           intrinsic size is whatever the customer uploaded, so there is
+           nothing for the optimiser to pre-compute and no remote pattern to
+           allow — and it is already immutable and cached for a year by the
+           route that serves it. `object-contain` in a bounded box so a wide
+           lockup and a square badge both sit on the same baseline without
+           either being stretched. */
+        // eslint-disable-next-line @next/next/no-img-element
+        <img
+          src={logoSrc}
+          alt=""
+          className={cn("h-7 w-auto max-w-[128px] object-contain", lift)}
+        />
+      ) : tone === "rail" ? (
         <>
           <LogoMark tone="ink" className={cn("rail-mark-light", lift)} />
           <LogoMark tone="light" className={cn("rail-mark-dark", lift)} />
@@ -163,7 +194,7 @@ export function Logo({
           WORDMARK[tone],
         )}
       >
-        AIDP
+        {name}
       </span>
     </Link>
   );

@@ -10,6 +10,13 @@ import {
   setEnabled as setCredentialEnabled,
 } from "@/lib/access/credentials";
 import { ProfileRefused, save, type ProfileInput } from "@/lib/access/profile";
+import { MAX_LOGO_BYTES } from "@/lib/branding";
+import {
+  BrandingRefused,
+  removeBrandLogo,
+  saveBrandLogo,
+  saveBrandName,
+} from "@/lib/branding-store";
 
 /**
  * Server Actions accept direct POSTs, so `requireOwner` here is the access
@@ -46,6 +53,74 @@ export async function saveProfile(form: FormData): Promise<ProfileResult> {
       return { ok: false, message: "Only an administrator can edit the company details." };
     }
     return { ok: false, message: "Could not save those details." };
+  }
+}
+
+/**
+ * The company's own branding: what the product is called inside their
+ * workspace, and the mark it wears.
+ *
+ * Same guard and the same reasoning as above — a Server Action accepts a
+ * direct POST, so an employee who found this action's id could otherwise
+ * rebrand the product for the whole company.
+ *
+ * Name and logo arrive together because they are one thing on screen, and
+ * because an administrator setting up branding sets both in the same sitting.
+ * The name is always written; the logo only when a file was actually chosen,
+ * so saving a renamed brand does not quietly drop the logo already there.
+ *
+ * `revalidatePath(..., "layout")` rather than this route alone: the rail and
+ * the tab title are rendered by the shell, which means every page under
+ * /dashboard is holding the old name until the layout is rebuilt.
+ */
+export async function saveBranding(form: FormData): Promise<ProfileResult> {
+  try {
+    const access = await requireOwner();
+
+    await saveBrandName(access.organisation.id, String(form.get("brandName") ?? ""));
+
+    const file = form.get("brandLogo");
+    // `size > 0` is the test, not presence: a file input submitted with
+    // nothing chosen still arrives, as an empty File with an empty name.
+    if (file instanceof File && file.size > 0) {
+      if (file.size > MAX_LOGO_BYTES) {
+        return {
+          ok: false,
+          message: `The name was saved, but that logo is ${Math.ceil(
+            file.size / 1024,
+          )}KB and the limit is ${MAX_LOGO_BYTES / 1024}KB.`,
+        };
+      }
+      await saveBrandLogo(
+        access.organisation.id,
+        new Uint8Array(await file.arrayBuffer()),
+      );
+    }
+
+    revalidatePath("/dashboard", "layout");
+    return { ok: true, message: "Saved. Everyone in your company sees this now." };
+  } catch (error) {
+    if (error instanceof BrandingRefused) return { ok: false, message: error.message };
+    if (error instanceof NoAccess) {
+      return { ok: false, message: "Only an administrator can change the branding." };
+    }
+    console.error("[profile] saving the branding failed", error);
+    return { ok: false, message: "Could not save that branding." };
+  }
+}
+
+/** Back to AIDP's own mark, keeping whatever name they chose. */
+export async function clearBrandLogo(): Promise<ProfileResult> {
+  try {
+    const access = await requireOwner();
+    await removeBrandLogo(access.organisation.id);
+    revalidatePath("/dashboard", "layout");
+    return { ok: true, message: "Logo removed." };
+  } catch (error) {
+    if (error instanceof NoAccess) {
+      return { ok: false, message: "Only an administrator can change the branding." };
+    }
+    return { ok: false, message: "Could not remove that logo." };
   }
 }
 
