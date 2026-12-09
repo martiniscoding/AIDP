@@ -160,6 +160,19 @@ html {
   }
 }
 
+/* The workflow player's clock (src/components/landing/workflow/WorkflowPlayer.tsx).
+   It is a CSS animation rather than a JS timer because the browser pauses and
+   resumes one from where it stopped — see the note in that file. Duration and
+   play state are set inline, per stage. */
+@keyframes wf-sweep {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
 body {
   background-color: var(--color-canvas);
   color: var(--color-ink);
