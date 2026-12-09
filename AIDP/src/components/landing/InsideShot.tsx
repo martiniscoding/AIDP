@@ -36,10 +36,10 @@ export function InsideShot() {
                 picture ends on white rather than on a dark rule. */}
             <div className="overflow-hidden rounded-[15px] sm:rounded-[20px]">
               <Image
-                src="/inside.png"
+                src="/insidenew.png"
                 alt="An AIDP assessment: a submission scored clause by clause against the organisation's standards, with every contradiction cited."
-                width={2620}
-                height={1402}
+                width={2628}
+                height={1418}
                 sizes="(min-width: 1240px) 1160px, 100vw"
                 priority
                 className="block h-auto w-full"
