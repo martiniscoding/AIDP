@@ -223,6 +223,7 @@ model Organisation {
   aiCache              AiCache[]
   requests             ArchitectureRequest[]
   intakeReadings       IntakeReading[]
+  requestScreenings    RequestScreening[]
   notifications        Notification[]
   /// This customer's own significance criteria. Seeded from the default nine
   /// and editable thereafter — see SignificanceCriterion.
@@ -2473,6 +2474,9 @@ model ArchitectureRequest {
   /// What the attached designs were read to say, awaiting the requestor's
   /// confirmation. At most one — see IntakeReading.
   reading             IntakeReading?
+  /// What those designs were read to say about the four screening questions.
+  /// At most one — see RequestScreening.
+  screening           RequestScreening?
 
   /// One reference per customer. The generator counts this customer's existing
   /// requests, so the constraint is what makes two people filing at the same
@@ -2679,6 +2683,111 @@ model IntakeReading {
 
   @@index([organisationId, state])
   @@map("intake_reading")
+}
+
+/// What the attached designs say about the four screening questions.
+///
+/// The brief's Step 2 asks a requestor whether their change brings in a new
+/// technology, retires an application, proposes a new standard or needs a new
+/// licence. Those four answers, with the cost, decide whether a full
+/// compliance assessment runs at all — so they are the cheapest and the most
+/// consequential answers in the product, and asking a person for them is the
+/// data-entry problem the product exists to remove.
+///
+/// This is the machine's answer to them, read from the designs and from the
+/// organisation's own technology stack.
+///
+/// ## Why this is not a column on ArchitectureRequest
+///
+/// The yes/no columns over there mean *what a person stated*, and
+/// `significance/evaluate.ts` rests on that: a classification defended at a
+/// review board is a function of answers somebody gave. This means something
+/// different — what a document was read to say — and the two must not be
+/// stored in one place, because the moment they are, nobody can tell which
+/// kind of answer a "no" was.
+///
+/// A person's answer always wins. This only ever fills the silence.
+///
+/// ## Why "unknown" is a first-class answer
+///
+/// A design that does not mention retiring anything is not a design that
+/// retires nothing; it is a design that did not say. `no` is therefore only
+/// ever written from a *register lookup* — the technology stack naming every
+/// product the design uses and recording each as approved — never from a model
+/// reading prose. Everything else that is not a quoted `yes` is `unknown`, and
+/// `unknown` runs the assessment. The failure mode is an assessment nobody
+/// needed, which costs about a dollar; the other way round is a change that
+/// skipped review.
+model RequestScreening {
+  id String @id @default(cuid())
+
+  organisationId String
+  organisation   Organisation @relation(fields: [organisationId], references: [id], onDelete: Cascade)
+
+  requestId String              @unique
+  request   ArchitectureRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  /// "screening" | "ready" | "failed"
+  ///
+  /// "failed" still answers: a screening that could not run leaves every
+  /// question `unknown`, which is the answer that runs the assessment. There
+  /// is no state in which a missing screening lets a submission through.
+  state String @default("screening")
+
+  /// The four answers, each "yes" | "no" | "unknown":
+  ///
+  ///   { "newTechnology": "yes", "decommission": "unknown",
+  ///     "newStandard": "yes",   "newLicence": "no" }
+  ///
+  /// Keyed by the names in src/lib/significance/gate.ts, which is the one
+  /// place the question list is written down.
+  answers Json @default("{}")
+
+  /// Why each answer is what it is, in the design's own words or the stack's:
+  ///
+  ///   [{ question, answer, source, detail, documentId, documentTitle,
+  ///      section, page, quote, technologies }]
+  ///
+  /// `source` is "stack" for a deterministic register lookup, "reading" for a
+  /// checked quote from a design, and "silence" for an answer that rests on
+  /// the design having described itself fully and said nothing. Every `no`
+  /// carries one, because a `no` is the answer that stops an assessment and it
+  /// is the one a reviewer will ask about.
+  evidence Json @default("[]")
+
+  /// Whether the designs described themselves fully enough that their silence
+  /// is evidence of anything.
+  ///
+  /// A `no` read from silence is only honest when the document was thorough.
+  /// This is the test: did the reading find, and quote, every descriptive
+  /// field a design is expected to state? When it did not, silence proves
+  /// nothing and the questions that rest on it stay `unknown`.
+  described Boolean @default(false)
+
+  /// Which descriptive fields the designs never stated, as the reading's own
+  /// field names. The sentence a requestor is shown to explain why their
+  /// submission is going to a full assessment.
+  undescribed String[] @default([])
+
+  /// The stack this was screened against, and how big it was. A screening is
+  /// only as good as the register behind it, and an organisation that has
+  /// uploaded no technology stack gets every stack-backed question `unknown` —
+  /// which this row has to be able to say afterwards.
+  stackDocumentId String?
+  stackRowCount   Int     @default(0)
+
+  /// The designs it read. A screening is honest only about the submission in
+  /// front of it; a design attached afterwards is not in this one.
+  readDocumentIds String[] @default([])
+
+  /// What went wrong, when something did. Never a reason to proceed.
+  error String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([organisationId, state])
+  @@map("request_screening")
 }
 
 // ---------------------------------------------------------------------------

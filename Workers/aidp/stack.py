@@ -332,25 +332,47 @@ def _initials(name: str) -> str:
     return "".join(w[0] for w in words).upper() if len(words) > 1 else ""
 
 
-def _recorded(stack: Stack, name: str) -> bool:
-    """Whether some stack row is this name, written in full, shortened or in its bracket.
+def resolve(stack: Stack, name: str) -> Row | None:
+    """The stack row this name refers to, written in full, shortened or in a bracket.
 
     A design says "EKS", "Step Functions" or "Redis" where the stack says "Amazon
     Elastic Kubernetes Service", "AWS Step Functions" or "Amazon ElastiCache
     (Redis)". Reporting those as missing would bury the technology that really is
     absent, and tell the judge something false about a technology that is not.
+
+    Returns the row rather than a yes/no because one caller needs the position
+    as well as the match. `unlisted` below asks only whether a name is known;
+    the screening in Workers/aidp/screening.py has to know whether every
+    technology a design names is *approved*, and it cannot get that from the
+    `names_in` scan: the scan searches stack names in the design, so a design
+    that writes "EKS" never matches a row called "Amazon Elastic Kubernetes
+    Service" however the stack grades it. Resolving each name the reading found
+    is the only way to be sure nothing held back slipped past, and being sure is
+    what earns the right to answer "no".
+
+    Generous, like the absence check it backs — see the module docstring on why
+    the two directions have different strictness. The first match wins, and
+    `names_in` orders its hits with the positions that are not plain approval
+    first, so where a name is ambiguous the less approving row is the one
+    returned.
     """
-    if names_in(stack, name):
-        return True
+    found = names_in(stack, name)
+    if found:
+        return found[0].row
     low = re.escape(name.lower())
     word = re.compile(rf"(?<![a-z0-9]){low}(?![a-z0-9])")
     acronym = name.replace(" ", "").upper() if " " not in name.strip() else ""
     for row in stack.rows:
         if word.search(row.name.lower()):
-            return True
+            return row
         if acronym and 2 <= len(acronym) <= 6 and _initials(row.primary) == acronym:
-            return True
-    return False
+            return row
+    return None
+
+
+def _recorded(stack: Stack, name: str) -> bool:
+    """Whether the stack knows this name at all."""
+    return resolve(stack, name) is not None
 
 
 def unlisted(stack: Stack, text: str, names: list[str]) -> list[Hit]:

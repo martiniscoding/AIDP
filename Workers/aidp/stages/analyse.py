@@ -45,6 +45,7 @@ from .. import (
     progress,
     queue,
     request_intake,
+    screening,
     retrieval,
     rootcause,
     stack,
@@ -1015,6 +1016,23 @@ def _read_intake(job: Job, request_id: str) -> None:
     result = request_intake.record(
         request_id, questions if isinstance(questions, list) else []
     )
+
+    # And then screen the same designs against the organisation's technology
+    # stack, which decides whether a compliance assessment is needed at all.
+    #
+    # Here rather than in a job of its own because it is free: three of its
+    # four questions are a lookup over rows already in the database, and the
+    # fourth reads the proposals the call above has just paid for. A second
+    # job would cost a queue round-trip to save nothing.
+    #
+    # Deliberately not conditional on the reading having succeeded. The stack
+    # lookup needs no model and no proposals, so a reading that failed for want
+    # of an API key still gets a screening — a weaker one, resting on the
+    # deterministic half alone, which is exactly what it should be.
+    screened = None
+    if result.get("state") != "gone":
+        screened = _screen(request_id)
+
     with db.transaction() as conn:
         queue.complete(conn, job)
     logs.info(
@@ -1024,7 +1042,44 @@ def _read_intake(job: Job, request_id: str) -> None:
         requestId=request_id,
         state=result.get("state"),
         proposed=result.get("proposed"),
+        screening=(screened or {}).get("verdict"),
     )
+
+
+def _screen(request_id: str) -> dict | None:
+    """Screen the request, and never let the attempt fail the job.
+
+    The reading is committed by the time this runs and a requestor is watching
+    for it, so a defect in the screening must not take the reading's job down
+    with it or hand the queue something to retry five times.
+
+    Swallowing the error would be worse, though, so the failure is written
+    where the gate will read it: four `unknown`s, which run the full
+    assessment. A screening that crashed and a screening that established
+    nothing have the same consequence, which is the one safe consequence.
+    """
+    try:
+        return screening.record(request_id)
+    except Exception as error:  # noqa: BLE001 — recorded, not hidden
+        logs.error(log, "screening failed", exc=True, requestId=request_id)
+        try:
+            with db.connection() as conn:
+                row = db.one(
+                    conn,
+                    'SELECT "organisationId" FROM "architecture_request" WHERE "id" = %s',
+                    (request_id,),
+                )
+            if row:
+                screening.fail(
+                    request_id,
+                    row["organisationId"],
+                    f"The screening could not be completed: {error}",
+                )
+        except Exception:  # noqa: BLE001 — nothing further to try
+            logs.error(
+                log, "screening failure could not be recorded", exc=True, requestId=request_id
+            )
+        return None
 
 
 def _draft_standard(job: Job, draft_id: str) -> None:

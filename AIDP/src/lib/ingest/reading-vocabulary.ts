@@ -19,7 +19,7 @@
  * uses; whether that is new here is a fact about the estate, which no design
  * document contains.
  *
- * Three of those questions are included all the same, because a design often
+ * Four of those questions are included all the same, because a design often
  * does say it outright — "replaces the Kong 2.8 cluster" — and under one rule:
  *
  * **A yes/no answer is only ever proposed as "yes".** Never as "no". A design
@@ -41,7 +41,8 @@ export type ReadableField =
   | "hostingEnvironment"
   | "newTechnologyComponent"
   | "replacesTechnologyComponent"
-  | "newOrDuplicatedStorage";
+  | "newOrDuplicatedStorage"
+  | "newApplicationStandard";
 
 export type FieldShape = "list" | "text" | "yes";
 
@@ -122,6 +123,14 @@ export const READABLE: Record<
     looksFor:
       "a statement that the design stands up a new data store, or holds a second copy " +
       "of data that already lives somewhere else",
+  },
+  newApplicationStandard: {
+    label: "A new standard is introduced",
+    shape: "yes",
+    looksFor:
+      "a statement that the design introduces a pattern, approach or convention the " +
+      "organisation does not already have a standard for — an architecture the author " +
+      "is proposing rather than following",
   },
 };
 
