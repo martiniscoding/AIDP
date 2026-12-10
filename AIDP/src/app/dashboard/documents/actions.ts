@@ -25,6 +25,13 @@ import {
   unapproveDraft,
   type ClausePatch,
 } from "@/lib/ingest/standards";
+import {
+  TechnologyRefused,
+  reviseTechnology,
+  setTechnologyStatus,
+  type TechnologyPatch,
+} from "@/lib/ingest/technologies";
+import { TECH_STATUS_META } from "@/lib/ingest/technology-vocabulary";
 import { removeDocument } from "@/lib/ingest/documents";
 import { EditRefused, applyEdit, type FindingPatch } from "@/lib/ingest/finding-edits";
 import { EDIT_FIELD_LABEL } from "@/lib/ingest/verdicts";
@@ -1527,5 +1534,78 @@ export async function reviewFigure(
       return { ok: false, message: "You do not have access to that figure." };
     }
     return { ok: false, message: "Could not record that decision." };
+  }
+}
+
+/**
+ * Move a technology to a different position in the stack.
+ *
+ * The gate in front of `setTechnologyStatus` and nothing more: the refusals,
+ * the access check and the reason are enforced there, because a Server Action
+ * is only one of the ways that function can be reached.
+ *
+ * Worth saying plainly in the message what the move does, because it is not
+ * obvious from the word: positions are what `stack.py` matches a design
+ * against, so this decides what the *next* assessment reports and leaves every
+ * report already written alone.
+ */
+export async function setTechnologyStatusAction(
+  technologyId: string,
+  status: string,
+  reason: string,
+): Promise<ActionResult> {
+  try {
+    const user = await requireUser();
+
+    const { name, to, documentId } = await setTechnologyStatus(
+      user.id,
+      technologyId,
+      typeof status === "string" ? status : "",
+      typeof reason === "string" ? reason : "",
+      user.name || user.email,
+    );
+
+    revalidatePath(`/dashboard/documents/${documentId}`);
+
+    const label = TECH_STATUS_META[to].label;
+    return {
+      ok: true,
+      message:
+        to === "adopt"
+          ? `${name} is on ${label}. Designs may use it in new work without it being raised.`
+          : `${name} is on ${label}. The next assessment raises a design that names it; reports already written keep what they said.`,
+    };
+  } catch (error) {
+    if (error instanceof TechnologyRefused) return { ok: false, message: error.message };
+    if (error instanceof NotAMember || error instanceof NoAccess) {
+      return { ok: false, message: "You do not have access to that technology." };
+    }
+    return { ok: false, message: "Could not move that technology." };
+  }
+}
+
+/** Correct what the register says about a technology, leaving its position alone. */
+export async function reviseTechnologyAction(
+  technologyId: string,
+  patch: TechnologyPatch,
+): Promise<ActionResult> {
+  try {
+    const user = await requireUser();
+
+    const { name, documentId } = await reviseTechnology(
+      user.id,
+      technologyId,
+      (patch ?? {}) as TechnologyPatch,
+    );
+
+    revalidatePath(`/dashboard/documents/${documentId}`);
+
+    return { ok: true, message: `${name} updated.` };
+  } catch (error) {
+    if (error instanceof TechnologyRefused) return { ok: false, message: error.message };
+    if (error instanceof NotAMember || error instanceof NoAccess) {
+      return { ok: false, message: "You do not have access to that technology." };
+    }
+    return { ok: false, message: "Could not update that technology." };
   }
 }

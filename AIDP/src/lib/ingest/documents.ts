@@ -64,7 +64,10 @@ export async function listDocuments(userId: string, organisationId: string) {
       byteSize: true,
       createdAt: true,
       updatedAt: true,
-      _count: { select: { sections: true, chunks: true } },
+      // `technologies` for the same reason as the clause count below: a
+      // technology stack contributes no clauses, so a shelf that counted only
+      // those described a two-hundred-row register as contributing nothing.
+      _count: { select: { sections: true, chunks: true, technologies: true } },
     },
   });
 

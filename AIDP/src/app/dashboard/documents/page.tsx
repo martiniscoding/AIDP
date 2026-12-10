@@ -5,6 +5,7 @@ import {
   BookMarked,
   FileStack,
   FolderOpen,
+  Layers,
   Lock,
   Scale,
 } from "lucide-react";
@@ -31,7 +32,14 @@ export default async function DocumentsPage() {
   const { user, organisation, isOwner } = await requireWorkspace();
   const documents = await listDocuments(user.id, organisation.id);
 
-  const references = documents.filter((d) => d.role !== "assessed");
+  // Three kinds, not two. A technology stack is a reference document — it is
+  // curated by an administrator and it is never assessed — but it is not a
+  // standard: it states what is *approved* rather than what is required, and
+  // it yields Technology rows instead of clauses. Shelved with the standards
+  // it was counted as one, which made the clause figure read as though a
+  // two-hundred-row register had contributed nothing to the library.
+  const references = documents.filter((d) => d.role === "reference");
+  const stacks = documents.filter((d) => d.role === "technology");
   const assessed = documents.filter((d) => d.role === "assessed");
   const inFlight = documents.some((d) => !isTerminal(d.status));
 
@@ -39,7 +47,7 @@ export default async function DocumentsPage() {
   // it cannot disagree about how much is in the library.
   const clauses = references.reduce((sum, d) => sum + d.clauses, 0);
   const ready = references.filter((d) => d.status === "ready").length;
-  const toReview = references.reduce((sum, d) => sum + d.issues.high, 0);
+  const toReview = [...references, ...stacks].reduce((sum, d) => sum + d.issues.high, 0);
 
   return (
     <>
@@ -106,6 +114,26 @@ export default async function DocumentsPage() {
         exportable={references.length > 0}
       />
 
+      {/* Its own shelf rather than a row among the standards. The two are
+          curated by the same person and read in different ways: a standard is
+          opened to find out what it requires, a stack to find out whether a
+          technology may be used at all. */}
+      {stacks.length > 0 && (
+        <div className="mt-4">
+          <Group
+            icon={<Layers size={15} strokeWidth={1.9} />}
+            title="Technology stack"
+            blurb="What is approved for new work, and what is not."
+            documents={stacks}
+            uploadLabel="Replace the technology stack"
+            role="technology"
+            empty="No technology stack yet."
+            canUpload={isOwner}
+            lockedNote="Only an administrator can change the technology stack."
+          />
+        </div>
+      )}
+
       {/* Designs used to sit beside the standards here. They moved into
           projects, so this points at them rather than showing a second,
           ungrouped copy of the same list. */}
@@ -151,7 +179,7 @@ function Group({
   blurb: string;
   documents: Doc[];
   uploadLabel: string;
-  role: "reference" | "assessed";
+  role: "reference" | "technology" | "assessed";
   empty: string;
   canUpload: boolean;
   lockedNote?: string;
@@ -165,7 +193,7 @@ function Group({
   // above, the thing being measured from below. Held to a fraction of the
   // aperture's intensity — the panel is the room, not the event in it.
   const wash =
-    role === "reference"
+    role !== "assessed"
       ? "radial-gradient(90% 60% at 50% 0%, rgba(0,92,146,0.10), transparent 70%)"
       : "radial-gradient(90% 60% at 50% 100%, rgba(0,92,146,0.09), transparent 70%)";
 
@@ -212,7 +240,7 @@ function Group({
         <ul className="relative mb-3 space-y-1.5">
           {documents.map((doc) => (
             <li key={doc.id}>
-              <Row doc={doc} removable={role === "reference" && canUpload} />
+              <Row doc={doc} removable={role !== "assessed" && canUpload} />
             </li>
           ))}
         </ul>
@@ -227,7 +255,13 @@ function Group({
 
       <div className="relative">
         {canUpload ? (
-          <UploadZone role={role} label={uploadLabel} />
+          // A stack is uploaded as a reference document and *becomes* one:
+          // `role` is set by the parse stage from what the file turned out to
+          // be, never by the uploader — see the note on Document.role. So the
+          // stack shelf drops its own file through the same door, and the
+          // parse decides it is a stack because `registers.detect` refused it
+          // as a register.
+          <UploadZone role={role === "assessed" ? "assessed" : "reference"} label={uploadLabel} />
         ) : (
           <p className="flex items-center justify-center gap-2 rounded-lg border border-dashed border-line px-3.5 py-4 text-center text-[12px] text-ink/62">
             <Lock size={12} aria-hidden="true" />
@@ -253,7 +287,13 @@ function Row({ doc, removable = false }: { doc: Doc; removable?: boolean }) {
     doc._count.chunks > 0 ? `${doc._count.chunks} chunks` : null,
     // What this standard contributes to every assessment. Shown beside the
     // remove control, because it is what removing it takes away.
-    doc.clauses > 0 ? `${doc.clauses} clause${doc.clauses === 1 ? "" : "s"}` : null,
+    doc.role === "technology"
+      ? doc._count.technologies > 0
+        ? `${doc._count.technologies} technolog${doc._count.technologies === 1 ? "y" : "ies"}`
+        : null
+      : doc.clauses > 0
+        ? `${doc.clauses} clause${doc.clauses === 1 ? "" : "s"}`
+        : null,
     doc.sensitivity,
   ].filter(Boolean);
 

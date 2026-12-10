@@ -34,6 +34,7 @@ import {
   libraryForDocument,
   requirementsForClauses,
 } from "@/lib/ingest/standards";
+import { stackForDocument } from "@/lib/ingest/technologies";
 import { setAside } from "@/lib/ingest/rules";
 import { historyForRun } from "@/lib/ingest/outcomes";
 import { NotAMember, requireMembership } from "@/lib/ingest/org";
@@ -46,6 +47,7 @@ import { ClauseYield } from "./ClauseYield";
 import { Understanding } from "./Understanding";
 import { ParsedContent } from "./ParsedContent";
 import { ClauseLibrary } from "./ClauseLibrary";
+import { TechnologyStack } from "./TechnologyStack";
 import { ExportStandards } from "../ExportStandards";
 import { Decide, type OutcomeView } from "./Decide";
 import { DocumentActions } from "../DocumentActions";
@@ -117,7 +119,17 @@ export default async function DocumentPage({
   const setAsideView = assessed ? null : await setAside(session.user.id, document.id);
   // Only for a standard: a design has no clauses, and the query would return an
   // empty list at the cost of two round trips on every report page.
-  const library = assessed ? [] : await libraryForDocument(session.user.id, document.id);
+  // A technology stack is a reference document that yields no clauses — it
+  // states what is approved rather than what is required, and `registers.detect`
+  // refuses it as a register for exactly that reason. So it reads its own rows
+  // and renders its own list. Asking `libraryForDocument` for them would cost a
+  // round trip to be told there are none, and rendering `ClauseLibrary` with
+  // the empty answer is what made a freshly uploaded stack open as a page with
+  // a title, a parse, and no sign of the rows just read out of it.
+  const isStack = document.role === "technology";
+  const library =
+    assessed || isStack ? [] : await libraryForDocument(session.user.id, document.id);
+  const stack = isStack ? await stackForDocument(session.user.id, document.id) : [];
   const run = assessed ? await latestRun(session.user.id, document.id) : null;
   // A clause the design says nothing about is no longer reported. The report's
   // "Absent" section is the reverse question — the parts of the design no clause
@@ -397,7 +409,11 @@ export default async function DocumentPage({
         </div>
       )}
 
-      {!assessed && <ClauseLibrary clauses={library} canEdit={mayChange} />}
+      {!assessed && !isStack && <ClauseLibrary clauses={library} canEdit={mayChange} />}
+
+      {/* The stack's own list, in the place the clause library sits for a
+          register: what the document says, before the parse that read it. */}
+      {isStack && <TechnologyStack technologies={stack} canEdit={mayChange} />}
 
       {/* A standard is its clauses, so they are on its page rather than behind
           a link to a second one. */}

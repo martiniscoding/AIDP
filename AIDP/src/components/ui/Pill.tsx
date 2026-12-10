@@ -51,6 +51,7 @@ export function Pill({
   dot = true,
   icon,
   className,
+  title,
   children,
 }: {
   tone?: PillTone;
@@ -58,10 +59,15 @@ export function Pill({
   dot?: boolean;
   icon?: React.ReactNode;
   className?: string;
+  /** What the word means, for a pill whose label is a term of art rather than
+   *  a plain English state — "Adopt" and "Hold" say nothing to a reader who
+   *  has not met the radar vocabulary before. */
+  title?: string;
   children: React.ReactNode;
 }) {
   return (
     <span
+      title={title}
       className={cn(
         "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-0.5",
         "text-[11.5px] font-semibold leading-5",
