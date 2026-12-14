@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { canDecideSubmissions } from "@/lib/access/roles";
 import { notifyDecisionRecorded } from "@/lib/notifications/events";
+import { completeForRun } from "./assignments";
 import { requireMembership } from "./org";
 import { VERDICTS } from "./verdicts";
 import {
@@ -312,6 +313,12 @@ export async function record(
     note: view.note,
     decidedByName: view.decidedByName,
   });
+
+  // The review this submission was routed to is over, because this is the act
+  // it was routed for. Closing the assignment here rather than leaving it to a
+  // sweep is what takes the work off the architect's home page the moment they
+  // finish it — see `myAssignments`. It cannot throw; see `completeForRun`.
+  await completeForRun(run.id);
 
   return view;
 }

@@ -13,6 +13,8 @@ import {
 import { prisma, withDbTimeout } from "@/lib/prisma";
 import { requireWorkspace } from "@/lib/access/gate";
 import { listProjects } from "@/lib/ingest/projects";
+import { myAssignments } from "@/lib/ingest/assignments";
+import { STATE_LABEL } from "@/lib/ingest/requests";
 import { ProjectRow } from "./projects/ProjectRow";
 import { HeroCard } from "@/components/ui/HeroCard";
 import { StatCard } from "@/components/ui/StatCard";
@@ -57,12 +59,16 @@ export default async function DashboardPage() {
   // Bounded: a stalled Neon socket otherwise leaves this page suspended for
   // good, and what the person sees is loading.tsx, for ever, with no way to
   // tell a slow workspace from a broken one. See withDbTimeout.
-  const [projects, standards] = await withDbTimeout(
+  const [projects, standards, assigned] = await withDbTimeout(
     Promise.all([
       listProjects(organisation.id),
       prisma.document.count({
         where: { organisationId: organisation.id, role: "reference" },
       }),
+      // The band this page was missing. Everything else here is counted across
+      // the whole workspace, which is right for a list of projects and wrong
+      // for the question somebody actually arrives with — see the panel below.
+      myAssignments(user.id, organisation.id),
     ]),
     "loading your projects",
   );
@@ -103,11 +109,15 @@ export default async function DashboardPage() {
       ? isOwner
         ? "Before a design can be assessed, add the standards it should be measured against in the Reference Library."
         : "No standards have been added yet. An administrator needs to add them before anything can be assessed."
-      : unreviewed > 0
-        ? `${unreviewed} finding${unreviewed === 1 ? "" : "s"} across ${
-            waiting.length === 1 ? "one project" : `${waiting.length} projects`
-          } ${unreviewed === 1 ? "is" : "are"} waiting on a reviewer.`
-        : "Start a project for a piece of work, then submit its designs for assessment.";
+      : assigned.length > 0
+        ? `${assigned.length} ${
+            assigned.length === 1 ? "review is" : "reviews are"
+          } assigned to you.`
+        : unreviewed > 0
+          ? `${unreviewed} finding${unreviewed === 1 ? "" : "s"} across ${
+              waiting.length === 1 ? "one project" : `${waiting.length} projects`
+            } ${unreviewed === 1 ? "is" : "are"} waiting on a reviewer.`
+          : "Start a project for a piece of work, then submit its designs for assessment.";
 
   return (
     <>
@@ -155,10 +165,63 @@ export default async function DashboardPage() {
         />
       </div>
 
+      {/* Work that is this person's, named by a colleague — above everything
+          counted across the workspace, because "what is mine" is the question
+          somebody opens this page with and the two panels below answer "what
+          is ours". It is absent rather than empty for the many people who are
+          not architects: a permanently empty panel teaches everyone to skip
+          the band it sits in. */}
+      {assigned.length > 0 && (
+        <div className="mb-6">
+          <Panel
+            title="Assigned to you"
+            blurb="Reviews a colleague has routed to you. Each stays here until you record a decision on it."
+            flush
+          >
+            <div className="divide-y divide-line">
+              {assigned.map((work) => (
+                <Link
+                  key={work.assignmentId}
+                  href={
+                    work.runId
+                      ? `/dashboard/requests/${work.requestId}/report`
+                      : `/dashboard/requests/${work.requestId}`
+                  }
+                  className="block transition-colors hover:bg-canvas-sunk/60"
+                >
+                  <PanelRow
+                    title={`${work.reference} · ${work.title || "Untitled request"}`}
+                    meta={[
+                      `Raised by ${work.requestedByName || "someone since departed"}`,
+                      work.assignedByName ? `assigned by ${work.assignedByName}` : null,
+                      work.note || null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                    aside={
+                      <Pill tone={work.state === "reported" ? "medium" : "info"}>
+                        {STATE_LABEL[work.state] ?? work.state}
+                      </Pill>
+                    }
+                    when={work.assignedAt.toLocaleDateString(undefined, {
+                      day: "numeric",
+                      month: "short",
+                    })}
+                  />
+                </Link>
+              ))}
+            </div>
+          </Panel>
+        </div>
+      )}
+
       {(waiting.length > 0 || recent.length > 0) && (
         <div className="mb-6 grid gap-4 lg:grid-cols-2">
+          {/* Renamed, because it was never personal: it counts every
+              unreviewed finding in the workspace. The panel above is the one
+              that is somebody's. */}
           <Panel
-            title="Waiting on you"
+            title="Waiting on your team"
             blurb="Findings the engine has raised and nobody has ruled on yet."
             flush
           >

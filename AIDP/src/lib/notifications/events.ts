@@ -26,11 +26,16 @@ import { reportUrl, requestUrl } from "./links";
  *
  * The requestor, resolved from `requestedById`; everybody on the project's own
  * list of people to keep informed; and — for a report that needs a decision —
- * everybody in the organisation who is allowed to take one. The brief names an
- * *assigned* architect, which this schema cannot yet produce:
- * `ReviewAssignment` is migrated and no code writes it. Until something does,
- * asking everyone who could decide is the honest approximation, and it is the
- * one place that changes when assignment arrives.
+ * the assigned architect, or everybody who could decide while nobody is
+ * assigned.
+ *
+ * That fallback is the honest approximation this file used to make for every
+ * report, because nothing wrote `ReviewAssignment`. Something does now —
+ * src/lib/ingest/assignments.ts — so `assignee()` below is consulted first and
+ * `deciders()` is what remains for an unrouted submission. Asking four
+ * architects for one decision is right when nobody has been named and wrong
+ * the moment somebody has: an assignment that did not change who was asked
+ * would not be an assignment.
  *
  * ## Why collaborators get five of the six kinds and not all six
  *
@@ -211,6 +216,48 @@ async function deciders(organisationId: string, exclude: string | null): Promise
 }
 
 /**
+ * The one architect this submission has been routed to, if it has been.
+ *
+ * Read here rather than imported from src/lib/ingest/assignments.ts, which is
+ * the module that writes the table: that module announces an assignment
+ * through this file, and a file that imported it back would close the loop.
+ * `projectRecipients` and `deciders` read their tables the same way, for the
+ * same reason — working out who a piece of news reaches is this file's job, and
+ * it does it in SQL.
+ *
+ * Null on any failure, like everything else here. An unrouted submission and
+ * one whose lookup went wrong both fall back to asking every decider, which is
+ * the behaviour that existed before assignment did — the failure mode is extra
+ * mail, never silence.
+ *
+ * `"active"` is spelled out rather than imported for the same reason: it is the
+ * one string this file borrows from that module, and a constant is not worth an
+ * import cycle. If the register ever grows a fourth state, the test that fails
+ * is `scripts/verify-assignments.mts`.
+ */
+async function assignee(requestId: string): Promise<Recipient | null> {
+  try {
+    const row = await prisma.reviewAssignment.findFirst({
+      where: { requestId, state: "active" },
+      orderBy: { createdAt: "desc" },
+      select: {
+        assignedToId: true,
+        assignedToName: true,
+        assignedTo: { select: { email: true, name: true } },
+      },
+    });
+    if (!row?.assignedToId) return null;
+    return {
+      email: row.assignedTo?.email ?? null,
+      userId: row.assignedToId,
+      name: row.assignedTo?.name || row.assignedToName,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
  * A submission has been accepted and has its document.
  *
  * Safe to call more than once for the same request, and it is: `submitRequest`
@@ -329,7 +376,12 @@ export async function notifyReportReady(requestId: string): Promise<void> {
       },
     });
 
-    const reviewers = await deciders(it.organisationId, it.requestedById);
+    // The one person who has been asked, or everybody who could be. A named
+    // architect is not excluded for having raised the request — `assign`
+    // refuses that pairing outright, so it cannot be here — whereas `deciders`
+    // still drops the requestor, who is reading the report-ready mail above.
+    const named = await assignee(it.id);
+    const reviewers = named ? [named] : await deciders(it.organisationId, it.requestedById);
     if (reviewers.length > 0) {
       await enqueue({
         organisationId: it.organisationId,
@@ -457,5 +509,84 @@ export async function notifyDecisionRecorded(
   } catch {
     // Deliberately swallowed; see above. The decision is recorded either way,
     // and a governance row must not be lost because a courtesy failed.
+  }
+}
+
+/**
+ * Somebody has been handed a review.
+ *
+ * ## Only the architect it was handed to
+ *
+ * Not the requestor, who has already been told their submission is in and will
+ * be told what was decided — who is reading it is the reviewer's business and
+ * changes nothing the author can act on. Not the other architects, who were
+ * either never asked or have just stopped being asked, and a mail about a piece
+ * of work leaving them is a worse thing to receive than nothing at all. And not
+ * the project's list, for the reason the note at the top of this file gives for
+ * `review_requested`: this asks for an act only an architect may perform.
+ *
+ * ## Keyed on the assignment, not the request
+ *
+ * A review moves. Keyed on the request, the first architect would be told and
+ * every later one would be silently skipped — which is precisely the person who
+ * most needs telling, since they had no reason to be looking. Every row in the
+ * register sends exactly one message.
+ *
+ * ## The state label is passed in
+ *
+ * Rather than read here, because src/lib/ingest/requests.ts owns the vocabulary
+ * of request states and already imports this file to announce them. The same
+ * arrangement `notifyDecisionRecorded` has with outcomes.ts, and for the same
+ * reason: the caller knows the words, this file knows the people.
+ */
+export async function notifyReviewAssigned(
+  requestId: string,
+  assignment: { id: string; stateLabel: string },
+): Promise<void> {
+  try {
+    const row = await prisma.reviewAssignment.findUnique({
+      where: { id: assignment.id },
+      select: {
+        assignedToId: true,
+        assignedToName: true,
+        assignedByName: true,
+        note: true,
+        assignedTo: { select: { email: true, name: true } },
+      },
+    });
+    if (!row?.assignedToId) return;
+
+    const it = await subject(requestId);
+    if (!it) return;
+
+    await enqueue({
+      organisationId: it.organisationId,
+      requestId: it.id,
+      kind: "review_assigned",
+      dedupeSalt: assignment.id,
+      recipients: [
+        {
+          email: row.assignedTo?.email ?? null,
+          userId: row.assignedToId,
+          name: row.assignedTo?.name || row.assignedToName,
+        },
+      ],
+      payload: {
+        reference: it.reference,
+        title: it.title,
+        requestedByName: it.requestedByName,
+        assignedByName: row.assignedByName,
+        note: row.note,
+        stateLabel: assignment.stateLabel,
+        // The report once there is one, the request before that: assignment
+        // can run ahead of the assessment, and a link to a report that does
+        // not exist is a link to an error page.
+        url: it.runId ? reportUrl(it.id) : requestUrl(it.id),
+      },
+    });
+  } catch {
+    // Deliberately swallowed; see the note at the top of this file. The
+    // assignment is committed, and an architect who is told nothing still has
+    // the work on their home page.
   }
 }

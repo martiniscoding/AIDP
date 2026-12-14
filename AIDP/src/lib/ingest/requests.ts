@@ -110,6 +110,26 @@ export const REPORTED = "reported";
 export const DECIDED = "decided";
 export const FAILED = "failed";
 
+/**
+ * What each state is called, wherever a person reads it.
+ *
+ * Here rather than on the screen that shows it, because the screen is no longer
+ * the only reader: an assignment mail tells an architect what the thing they
+ * have just been handed is waiting on, and a mail that said "reported" while
+ * the page said "Reported" would be two vocabularies for one state. The
+ * sentence explaining each one stays on the page — that is page copy, and it is
+ * written for somebody already looking at the request.
+ */
+export const STATE_LABEL: Record<string, string> = {
+  [DRAFT]: "Draft",
+  [SUBMITTED]: "Submitted",
+  [READY]: "Ready to assess",
+  [CHECKING]: "Under review",
+  [REPORTED]: "Reported",
+  [DECIDED]: "Decided",
+  [FAILED]: "Stopped",
+};
+
 /** How a reference reads: AR-0001. Four digits carries ten thousand requests,
  *  which is further than any customer's governance process will get before
  *  somebody asks for a different format. */

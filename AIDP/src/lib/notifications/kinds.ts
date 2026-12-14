@@ -3,6 +3,7 @@ import { assessmentFailedMail } from "./templates/assessment-failed";
 import { decisionRecordedMail } from "./templates/decision-recorded";
 import { readyToAssessMail } from "./templates/ready-to-assess";
 import { reportReadyMail } from "./templates/report-ready";
+import { reviewAssignedMail } from "./templates/review-assigned";
 import { reviewRequestedMail } from "./templates/review-requested";
 import { submissionReceivedMail } from "./templates/submission-received";
 
@@ -47,8 +48,13 @@ export const KINDS = [
   "report_ready",
   /** To the requestor, when a request stops instead of finishing. */
   "assessment_failed",
-  /** To the architects, when a report is waiting on a decision. */
+  /** To the architects, when a report is waiting on a decision. Narrowed to
+   *  the one assigned architect once somebody has named one. */
   "review_requested",
+  /** To one architect, when a person routes a submission to them. The brief's
+   *  "assigned architect", which nothing could produce until ReviewAssignment
+   *  had a writer — see src/lib/ingest/assignments.ts. */
+  "review_assigned",
   /** To the requestor, when an architect has ruled. The end of the workflow,
    *  and the message `report_ready` promises in its closing line. */
   "decision_recorded",
@@ -178,6 +184,22 @@ export function render(kind: string, payload: unknown): Composed {
         summary: optional(payload, "summary"),
         headline: optional(payload, "headline"),
         because: optional(payload, "because"),
+        url: required(payload, "url", kind),
+      });
+
+    case "review_assigned":
+      return reviewAssignedMail({
+        brand: optional(payload, "brand"),
+        recipientName: optional(payload, "recipientName"),
+        reference: required(payload, "reference", kind),
+        title: required(payload, "title", kind),
+        requestedByName: optional(payload, "requestedByName"),
+        // Empty when the platform routed it rather than a person, which the
+        // model allows for; the template drops the line rather than naming
+        // nobody.
+        assignedByName: optional(payload, "assignedByName"),
+        note: optional(payload, "note"),
+        stateLabel: optional(payload, "stateLabel"),
         url: required(payload, "url", kind),
       });
 

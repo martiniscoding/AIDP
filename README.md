@@ -492,7 +492,7 @@ python tests/test_guard_strips.py
 
 ### App verification scripts
 
-`AIDP/scripts/` holds 52 `verify-*.mts` scripts, each one checking a specific
+`AIDP/scripts/` holds 60 `verify-*.mts` scripts, each one checking a specific
 guarantee against the real database. They are the closest thing this codebase has
 to integration tests, and their file headers explain what property is being held
 in place and why.

@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { NoAccess, requireAccess } from "@/lib/access/gate";
+import { AssignmentRefused, assign, unassign } from "@/lib/ingest/assignments";
 import {
   RequestRefused,
   createRequest,
@@ -39,6 +40,7 @@ async function run(
   } catch (error) {
     if (error instanceof RequestRefused) return { ok: false, message: error.message };
     if (error instanceof ReadingRefused) return { ok: false, message: error.message };
+    if (error instanceof AssignmentRefused) return { ok: false, message: error.message };
     if (error instanceof NoAccess) return { ok: false, message: error.message };
     return { ok: false, message: "That did not work. Try again." };
   }
@@ -188,5 +190,69 @@ export async function dismissReading(id: string): Promise<RequestResult> {
     await discardReading(access, id);
     revalidatePath(`/dashboard/requests/${id}`);
     return { ok: true, message: "Reading discarded." };
+  });
+}
+
+/**
+ * Hand this review to one architect.
+ *
+ * Every rule about it — who may route, who may be routed to, and in which
+ * states routing means anything — is in `assign`. Nothing is checked here,
+ * deliberately: this function is a POST endpoint that anybody with a session
+ * can call directly, and a check in the action is a check in front of one of
+ * several doors.
+ *
+ * The home page is revalidated as well as the request, because an assignment
+ * changes what two people see there: it arrives on one person's "Assigned to
+ * you" band and, on a reassignment, leaves another's.
+ */
+export async function assignReview(
+  id: string,
+  assignedToId: string,
+  note = "",
+): Promise<RequestResult> {
+  return run(async (access) => {
+    const { assignedToName, reassigned, unchanged } = await assign(
+      access,
+      id,
+      assignedToId,
+      note,
+    );
+    revalidatePath(`/dashboard/requests/${id}`);
+    revalidatePath("/dashboard");
+    if (unchanged) {
+      return { ok: true, message: `${assignedToName} already has this review.` };
+    }
+    return {
+      ok: true,
+      message: reassigned
+        ? `Reassigned to ${assignedToName}. They have been emailed.`
+        : `Assigned to ${assignedToName}. They have been emailed.`,
+    };
+  });
+}
+
+/**
+ * Take it off whoever has it, without naming anybody else.
+ *
+ * What that leaves behind depends on whether the report has landed, so the
+ * message says which. Before it lands, the request falls back to the old
+ * behaviour and every architect is asked when it does. Afterwards nobody is:
+ * `review_requested` went out once, to the person who has just been
+ * unassigned, and nothing fires it again. Telling somebody their colleagues
+ * would be asked when they will not is how a submission sits unreviewed while
+ * everyone believes it is in hand.
+ */
+export async function clearReview(id: string): Promise<RequestResult> {
+  return run(async (access) => {
+    const { wasAssignedToName, reportLanded } = await unassign(access, id);
+    revalidatePath(`/dashboard/requests/${id}`);
+    revalidatePath("/dashboard");
+    return {
+      ok: true,
+      message: reportLanded
+        ? `${wasAssignedToName} is no longer assigned. The report has already gone out, so nobody else will be asked — name another architect if it still needs a decision.`
+        : `${wasAssignedToName} is no longer assigned. Every architect will be asked when the report lands.`,
+    };
   });
 }

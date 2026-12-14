@@ -250,14 +250,15 @@ dead-lettered everything owed at that moment.) A message that cannot be
 other than 429 is dead on the first attempt too: an unverified sending domain or
 an address it will not accept does not improve with waiting.
 
-**What is sent, and to whom.** Six kinds, listed in `kinds.ts`:
+**What is sent, and to whom.** Seven kinds, listed in `kinds.ts`:
 
 | Kind | To | On |
 |---|---|---|
 | `submission_received` | requestor | submit |
 | `ready_to_assess` | requestor | `submitted → ready` |
 | `report_ready` | requestor | `checking → reported` |
-| `review_requested` | everyone who can decide | the same transition |
+| `review_requested` | the assigned architect, or everyone who can decide | the same transition |
+| `review_assigned` | the architect it was routed to | `assign()` in `src/lib/ingest/assignments.ts` |
 | `decision_recorded` | requestor | `record()` in `src/lib/ingest/outcomes.ts` |
 | `assessment_failed` | requestor | `stop()`, which every failure path goes through |
 
@@ -276,12 +277,14 @@ paraphrase. It is keyed on the outcome id rather than the run, because outcomes
 are append-only: an escalation is followed by the board's own ruling and both
 are news.
 
-Recipients are the requestor and, for a report, everyone whose role passes
-`canDecideSubmissions` minus whoever filed it. The brief names an *assigned*
-architect; `ReviewAssignment` is migrated and no code writes it, so asking
-everyone who could decide is the stand-in until it does. There is no board model
-and no watcher list, so ARB and stakeholder messages wait on those — including
-telling the other deciders when a colleague escalates.
+Recipients are the requestor and, for a report, the assigned architect — or,
+while nobody is assigned, everyone whose role passes `canDecideSubmissions`
+minus whoever filed it. `ReviewAssignment` now has a writer
+(`src/lib/ingest/assignments.ts`), so the brief's *assigned architect* is a real
+person: `assignee()` in `events.ts` is consulted first and `deciders()` is what
+remains for an unrouted submission. There is still no board model and no watcher
+list, so ARB and stakeholder messages wait on those — including telling the
+other deciders when a colleague escalates.
 
 **A message is never skipped over a detail it could not fetch.** The counts in
 `report_ready` and the routing recommendation in `review_requested` both come
@@ -347,6 +350,54 @@ able to buy one.
 **Secrets.** `BETTER_AUTH_SECRET` is generated into `.env.local` on first run for
 convenience. Set it through the real environment before deploying — rotating it
 invalidates every session.
+
+## Assigning a review
+
+A submission is routed to one named architect, who is the person emailed about
+it and the person whose home page carries it. `src/lib/ingest/assignments.ts`
+holds the rules; `ReviewAssignment` is the table, migrated since October and
+without a writer until now.
+
+**It is a register, not a column.** Reassigning marks the active row
+`reassigned` and writes a new one beside it, so "this sat with Priya for two
+days and then Arun took it" is a question the database can answer. At most one
+row per request is `active`; nothing in the schema enforces that — a partial
+unique index would want a migration — and the invariant is held in one
+transaction by the only code that writes the table. Recording the decision marks
+the row `completed`, from `record()` in `outcomes.ts`, which is what takes the
+work off the architect's home page the moment they finish it.
+
+**Who may route, and to whom.** `canDecideSubmissions` on both sides:
+deliberately the same answer as "who may record the outcome", because routing a
+review *is* a governance act — an employee who could hand their own submission
+to a chosen colleague has found a way around FR-12 without touching the
+decision. The target must be somebody who could actually finish the job, and
+never whoever raised the request, since `record()` refuses a decision on your
+own submission and such an assignment could never be completed. That last check
+is the cheap half; `ownSubmission` in `outcomes.ts` is the real one and still
+runs, because a design can be uploaded by somebody who did not file the request
+carrying it.
+
+**Which states.** Submitted, ready, checking, reported and failed. A draft is
+nobody's work yet — its own screen says so — and a decided request has nothing
+left to take. `failed` is assignable because such a request is editable again
+and will come back round, and the architect already looking at it should not
+have to be found twice.
+
+**What changed around it.** `review_requested` now narrows to the assignee
+(`assignee()` in `events.ts`, consulted before `deciders()`), a new
+`review_assigned` kind tells the architect directly and is keyed on the
+assignment id so a handover reaches the person it moves *to*, and the home
+page's "Waiting on you" panel was renamed "Waiting on your team" — it counts
+every unreviewed finding in the workspace and never was personal. The panel
+above it, "Assigned to you", is the one that is.
+
+`scripts/verify-assignments.mts` proves the lot end to end against a throwaway
+organisation: 72 assertions covering the picker, both permission sides, the
+state rules, the register's shape, the mail, the narrowed routing, the home page
+and the close on decision. `scripts/verify-assignment-screens.mts` adds the part
+a library test cannot see — 18 assertions that the panel and the band actually
+render, fetched over HTTP with the dev server running.
 
 ## Notes on the content
 

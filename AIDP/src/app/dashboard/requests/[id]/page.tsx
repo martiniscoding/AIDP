@@ -7,6 +7,7 @@ import {
   DRAFT,
   FAILED,
   READY,
+  STATE_LABEL,
   advanceChecking,
   advanceSubmitted,
   canEditRequest,
@@ -15,6 +16,13 @@ import {
   unanswered,
   whatIsMissing,
 } from "@/lib/ingest/requests";
+import {
+  activeAssignment,
+  architectCandidates,
+  assignmentHistory,
+  isAssignable,
+} from "@/lib/ingest/assignments";
+import { canDecideSubmissions } from "@/lib/access/roles";
 import { readingFor } from "@/lib/ingest/reading";
 import { assessableDesigns } from "@/lib/ingest/projects";
 import { resultsFor } from "@/lib/significance/record";
@@ -24,24 +32,26 @@ import { Stepper, requestStep } from "@/components/ui/Stepper";
 import { IntakeWizard, type Draft } from "./IntakeWizard";
 import { RequestDesigns } from "./RequestDesigns";
 import { StartAssessing } from "./StartAssessing";
+import { AssignmentPanel } from "./Assignment";
 
 export const dynamic = "force-dynamic";
 
-/** What each state means to the person who filed it, rather than to the queue. */
-const STATE: Record<string, { label: string; blurb: string }> = {
-  draft: { label: "Draft", blurb: "Not submitted yet. Nobody else is waiting on it." },
-  submitted: {
-    label: "Submitted",
-    blurb: "Its documents are being read. It can be assessed once they are in.",
-  },
-  ready: {
-    label: "Ready to assess",
-    blurb: "Everything in it has been read. Start the assessment when it is complete.",
-  },
-  checking: { label: "Under review", blurb: "Being checked against your standards." },
-  reported: { label: "Reported", blurb: "The review is done and the report is ready." },
-  decided: { label: "Decided", blurb: "An outcome has been recorded." },
-  failed: { label: "Stopped", blurb: "It could not be carried further." },
+/**
+ * What each state means to the person who filed it, rather than to the queue.
+ *
+ * The one-word label is not here: it is `STATE_LABEL` in requests.ts, because
+ * an assignment email names the same states and two vocabularies for one thing
+ * is how a screen and an inbox end up disagreeing. The sentence stays, because
+ * it is written for somebody already looking at this page.
+ */
+const STATE_BLURB: Record<string, string> = {
+  draft: "Not submitted yet. Nobody else is waiting on it.",
+  submitted: "Its documents are being read. It can be assessed once they are in.",
+  ready: "Everything in it has been read. Start the assessment when it is complete.",
+  checking: "Being checked against your standards.",
+  reported: "The review is done and the report is ready.",
+  decided: "An outcome has been recorded.",
+  failed: "It could not be carried further.",
 };
 
 /** Where each state sits on the one scale the whole product uses. */
@@ -92,9 +102,9 @@ export default async function RequestPage({
   const editable = request.state === DRAFT || request.state === FAILED;
   const mayEdit = canEditRequest(access, request);
 
-  const state = STATE[request.state] ?? {
-    label: request.state,
-    blurb: "",
+  const state = {
+    label: STATE_LABEL[request.state] ?? request.state,
+    blurb: STATE_BLURB[request.state] ?? "",
   };
 
   // What the requestor attached, which is every assessed document in the
@@ -145,6 +155,23 @@ export default async function RequestPage({
   const significance = request.significance;
   const criteria = significance ? await resultsFor(request.id) : [];
   const triggered = criteria.filter((result) => result.triggered);
+
+  // Who is reviewing this, and everyone it has already sat with. Skipped on a
+  // draft: nobody else is waiting on one, and the register would be empty on
+  // every draft in the workspace. The candidate list leaves out whoever raised
+  // it — `record()` would refuse their decision, so offering them is offering
+  // a dead end.
+  const routable = request.state !== DRAFT;
+  const mayAssign = canDecideSubmissions(access.organisation.role);
+  const [assignment, history, architects] = routable
+    ? await Promise.all([
+        activeAssignment(access.organisation.id, request.id),
+        assignmentHistory(access.organisation.id, request.id),
+        mayAssign
+          ? architectCandidates(access.organisation.id, request.requestedById)
+          : Promise.resolve([]),
+      ])
+    : [null, [], []];
 
   const draft: Draft = {
     id: request.id,
@@ -291,6 +318,17 @@ export default async function RequestPage({
             </div>
           </div>
         </div>
+      )}
+
+      {routable && (
+        <AssignmentPanel
+          requestId={request.id}
+          assignment={assignment}
+          history={history}
+          candidates={architects}
+          mayAssign={mayAssign}
+          assignable={isAssignable(request.state)}
+        />
       )}
 
       {editable ? (
