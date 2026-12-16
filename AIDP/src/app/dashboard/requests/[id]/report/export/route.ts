@@ -130,7 +130,13 @@ export async function GET(
     readAdvice(run.advice),
     readLifecycle(run.lifecycle),
   );
-  const step = nextStep({ significance: request.significance, counts, unsettled, unreviewed });
+  const step = nextStep({
+    significance: request.significance,
+    counts,
+    unsettled,
+    unreviewed,
+    measuredAgainst: run.totalClauses,
+  });
 
   const workbook = new ExcelJS.Workbook();
   workbook.created = new Date();

@@ -58,6 +58,19 @@ MIN_SECTION_CHARS = 600
 MAX_GAPS = 40
 MAX_SUGGESTIONS = 12
 
+#: Kept from one reply when a whole library is being proposed rather than the
+#: residue of one being reported. Twelve is sized for what a framework misses;
+#: six disciplines at three to five standards each is the thing itself.
+MAX_PROPOSALS = 36
+
+#: What `_outcome` calls each of the two answers it carries, so the stored JSON
+#: says which question it is an answer to. A reader that finds "propose" here is
+#: looking at a proposed library and NOT at a compliance result: the run it sits
+#: on has no findings, and nothing about it may be read as a design having
+#: passed. See AssessmentRun.purpose.
+COVERAGE = "coverage"
+PROPOSAL = "propose"
+
 # Verdicts whose evidence says a clause was found to bear on a passage.
 CITING_VERDICTS = ("covered", "partial", "contradicts")
 
@@ -246,6 +259,30 @@ _GENERIC = re.compile(
     r")\b",
     re.IGNORECASE,
 )
+
+
+def _discipline(value) -> str | None:
+    """A suggested standard's discipline, canonicalised.
+
+    None where the reply carried no such key at all, which is every coverage
+    reply: only the library proposal asks for one, and writing an empty key into
+    every coverage blob ever stored would make two shapes of one record for no
+    reader's benefit.
+
+    An unrecognised name comes back as "" rather than dropping the suggestion. A
+    standard the organisation genuinely needs is not worth losing over a label
+    the model mis-typed, and the export has a place for one that arrives
+    unfiled. Both schema-carrying providers constrain this to the six by enum,
+    so this is the Anthropic prefill path and little else.
+    """
+    if value is None:
+        return None
+    wanted = str(value).strip().lower()
+    for name in llm.LIBRARY_DISCIPLINES:
+        if name.lower() == wanted:
+            return name
+    logs.warn(log, "suggested standard arrived in no known discipline", given=str(value)[:80])
+    return ""
 
 
 def _is_generic(text: str) -> bool:
@@ -468,8 +505,18 @@ def check(
     sections: list[Section],
     whole: whole_document.WholeDocument,
     cited: list[str],
+    *,
+    limit: int = MAX_SUGGESTIONS,
 ) -> Checked:
-    """Keep what the design and the run's own findings bear out; count the rest."""
+    """Keep what the design and the run's own findings bear out; count the rest.
+
+    `limit` is how many suggested standards are kept from one reply. It is the
+    one thing that differs between reporting what a library misses and proposing
+    a library outright — every check below is the same for both, which is the
+    point: a proposed standard is held to exactly the evidence a reported gap
+    is, or it would be the one place in this pipeline where a model's word
+    stands on its own.
+    """
     by_ordinal = {section.ordinal: section for section in sections}
     out = Checked()
     seen: set[int] = set()
@@ -545,7 +592,7 @@ def check(
 
     kept = [gap["section"] for gap in out.gaps]
     offered = raw.get("suggestions") if isinstance(raw.get("suggestions"), list) else []
-    for item in offered[:MAX_SUGGESTIONS]:
+    for item in offered[:limit]:
         if not isinstance(item, dict):
             continue
         title = _clean(item.get("title"), 160)
@@ -567,14 +614,16 @@ def check(
             logs.warn(log, "coverage suggestion refused as generic", title=title)
             out.dropped["generic"] += 1
             continue
-        out.suggestions.append(
-            {
-                "title": title,
-                "covers": covers,
-                "why": why,
-                "sections": numbers,
-            }
-        )
+        entry = {
+            "title": title,
+            "covers": covers,
+            "why": why,
+            "sections": numbers,
+        }
+        discipline = _discipline(item.get("discipline"))
+        if discipline is not None:
+            entry["discipline"] = discipline
+        out.suggestions.append(entry)
     return out
 
 
@@ -586,7 +635,7 @@ def _most_quoted(found: list[dict]) -> dict:
     return max(found, key=lambda gap: (counts[gap["quote"]], len(gap["quote"])))
 
 
-def agree(reads: list[Checked], needed: int) -> Checked:
+def agree(reads: list[Checked], needed: int, *, titles_needed: int | None = None) -> Checked:
     """One answer out of several reads: what most of them saw.
 
     Asked the same question three times, a model does not answer it the same way
@@ -643,8 +692,24 @@ def agree(reads: list[Checked], needed: int) -> Checked:
     # Integration Standards" beside two proposing "Third-Party SaaS Integration
     # Standards" is the model reaching for a name, not the library needing three
     # standards for two sections.
+    #
+    # `titles_needed` lowers that bar, and only the library proposal lowers it.
+    # The vote works on gaps because a gap is keyed by section ordinal, which is
+    # the same number in every read; a suggestion is keyed by its title, which
+    # is free text. Reporting the handful of standards a framework misses, the
+    # reads converge on a name and the bar does its job. Proposing a whole
+    # library, they do not: "API Gateway Standards", "API Management Standards"
+    # and "External Interface Standards" are three keys for one standard, each
+    # with one read, and all three would be thrown away — which would empty the
+    # very answer the proposal exists to give.
+    #
+    # So the proposal votes where voting means something and stops where it does
+    # not. Every standard it keeps still points at a gap that survived the vote,
+    # which is the evidence that mattered; what survives on one read is the
+    # wording, and the wording is what the customer is going to edit anyway.
+    bar = needed if titles_needed is None else titles_needed
     out.suggestions = sorted(
-        (entry for entry in titles.values() if entry["reads"] >= needed),
+        (entry for entry in titles.values() if entry["reads"] >= bar),
         key=lambda entry: (min(entry["sections"]), entry["title"]),
     )
     return out
@@ -710,6 +775,10 @@ def _worked_out(
 def _outcome(state: str, note: str | None, **rest) -> dict:
     return {
         "version": VERSION,
+        # Which question this is an answer to: COVERAGE or PROPOSAL. Defaulted
+        # rather than required, so every blob already on disk reads as what it
+        # is without a backfill.
+        "purpose": rest.get("purpose", COVERAGE),
         "state": state,
         "note": note,
         "checkedAt": db.now().isoformat(),
@@ -832,4 +901,158 @@ def record(
             )
     except Exception as exc:  # noqa: BLE001 — e.g. the column not migrated yet
         logs.warn(log, "coverage not recorded", runId=run["id"], error=str(exc)[:300])
+    return result
+
+# ---------------------------------------------------------------------------
+# The library an organisation with no standards would need.
+# ---------------------------------------------------------------------------
+#
+# Everything above answers "what does this design do that no clause governs?".
+# That question needs a clause catalogue to subtract from, and `work_out` says
+# so outright: with no clauses it skips itself.
+#
+# Which left the one customer who most needs an answer with none. A design
+# submitted against an empty library could not be assessed at all — a finding is
+# a verdict on a clause and there were no clauses — so all three assess buttons
+# refused the press and said, correctly and uselessly, that there was nothing to
+# measure against.
+#
+# The engine already knew how to help them; it was pointed the wrong way. So
+# this is the same exercise with the subtraction removed: read the design, and
+# propose the library. Every check the coverage path applies applies here
+# unchanged — the section has to exist, the quote has to be the design's own
+# words, a standard resting only on refused gaps is dropped — because a proposed
+# standard that cannot point at the design is exactly the kind of plausible
+# invention this pipeline refuses everywhere else.
+#
+# What it is NOT, and the comment is here because this is the thing to get
+# wrong: it is not a compliance answer. It produces no finding, it says nothing
+# about whether this design is any good, and a run carrying it has
+# totalClauses = 0. Anything that reads "no findings" as "nothing is breached"
+# is wrong about one of these runs.
+
+
+def propose_one(run: dict, design: designs.Design | None = None) -> dict:
+    """The library one design shows an organisation needs. Raises on a model failure.
+
+    `design` names which one, for a run over a project. Without it the run's own
+    document is read, which is every run opened for a single design.
+    """
+    document_id = design.document_id if design else run["documentId"]
+    with db.connection() as conn:
+        sections, whole = _load(conn, document_id)
+
+    if whole is None or not sections:
+        return _outcome(
+            "skipped",
+            "This design was processed before its pages were stored, so no standards could "
+            "be proposed from it. Reprocess it, then try again.",
+            purpose=PROPOSAL,
+        )
+    if not llm.available():
+        return _outcome(
+            "skipped",
+            "No model API key is configured, so no standards could be proposed from this "
+            "design.",
+            purpose=PROPOSAL,
+        )
+
+    # No standards block to make room for, unlike `work_out` — that is the whole
+    # difference — so the design gets the budget to itself.
+    budget = max(20_000, get_config().whole_document_max_tokens * whole_document.CHARS_PER_TOKEN)
+    rendered, shortened = render_design(sections, budget)
+
+    reads = max(1, get_config().coverage_reads)
+    needed = reads // 2 + 1
+    found = [
+        check(
+            llm.propose_library(design=rendered, title=whole.title),
+            sections,
+            whole,
+            # Nothing to exclude. `cited` drops a gap over a passage some clause
+            # already judged, and on this path no clause judged anything.
+            [],
+            limit=MAX_PROPOSALS,
+        )
+        for _ in range(reads)
+    ]
+    # Gaps are voted on; wordings are not. See `agree`.
+    checked = agree(found, needed, titles_needed=1)
+    logs.info(
+        log,
+        "standards proposed",
+        runId=run["id"],
+        reads=reads,
+        needed=needed,
+        eachRead=[len(read.suggestions) for read in found],
+        sections=len(sections),
+        gaps=len(checked.gaps),
+        suggestions=len(checked.suggestions),
+        disciplines=sorted(
+            {str(entry.get("discipline") or "") for entry in checked.suggestions}
+        ),
+        shortened=shortened,
+        lineQuote=checked.corrected["lineQuote"],
+        **checked.dropped,
+    )
+    return _outcome(
+        "complete",
+        None,
+        purpose=PROPOSAL,
+        reads=reads,
+        sections=len(sections),
+        truncated=shortened,
+        gaps=checked.gaps,
+        suggestions=checked.suggestions,
+        dropped=checked.dropped,
+        corrected=checked.corrected,
+    )
+
+
+def _proposed(run: dict, scope: list[designs.Design] | None) -> dict:
+    """One design's proposal, or every design's merged. Raises as `propose_one` does."""
+    if not scope:
+        return propose_one(run)
+    outcomes = [
+        designs.tag(propose_one(run, design), design, keys=_ITEMS) for design in scope
+    ]
+    return designs.merge(outcomes, items=_ITEMS)
+
+
+def propose(run: dict, scope: list[designs.Design] | None = None) -> dict:
+    """Work out and store the library this run's designs call for. Never raises.
+
+    Stored in the same column `record` writes, because it is the same shape of
+    answer and a reader asking "what does this run say about standards?" should
+    not have to know which of the two produced it. `purpose` on the stored blob
+    says which, and `AssessmentRun.purpose` says it again on the row.
+
+    Unlike `record`, a failure here is not something the run can shrug off: the
+    proposal IS the run. It still does not raise — a stored failure with its
+    reason is more use to the person waiting than a dead-lettered job — but the
+    run is completed carrying that reason rather than reporting success.
+    """
+    try:
+        result = _proposed(run, scope)
+    except Exception as exc:  # noqa: BLE001 — the reason belongs on the run, not in a stack trace
+        logs.warn(log, "standards could not be proposed", runId=run["id"], error=str(exc)[:300])
+        why = (
+            "the model provider's credits or quota are used up"
+            if isinstance(exc, llm.QuotaExhausted)
+            else "the model could not be reached or did not answer usably"
+        )
+        result = _outcome(
+            "failed",
+            f"No standards could be proposed from this design: {why}. Try again.",
+            purpose=PROPOSAL,
+        )
+    try:
+        with db.connection() as conn:
+            db.execute(
+                conn,
+                'UPDATE "assessment_run" SET "coverage" = %s WHERE "id" = %s',
+                (Jsonb(result), run["id"]),
+            )
+    except Exception as exc:  # noqa: BLE001 — e.g. the column not migrated yet
+        logs.warn(log, "proposal not recorded", runId=run["id"], error=str(exc)[:300])
     return result

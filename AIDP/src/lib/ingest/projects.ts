@@ -4,7 +4,12 @@ import { prisma } from "@/lib/prisma";
 import { canManageStandards } from "@/lib/access/roles";
 import type { Access } from "@/lib/access/gate";
 import { describeJob, describePipeline, JOB_SELECT, STAGES, type PipelineView } from "./pipeline";
-import { describeScope, resolveFramework } from "./assessment";
+import {
+  ALL_SUSPENDED_MESSAGE,
+  describeScope,
+  libraryState,
+  resolveFramework,
+} from "./assessment";
 import { designResult, type CompletedRun, type DesignResult } from "./results";
 import { effectiveFinding } from "./verdicts";
 
@@ -534,7 +539,7 @@ export async function latestProjectRun(organisationId: string, projectId: string
 export async function startProjectRun(
   access: Access,
   projectId: string,
-): Promise<{ runId: string; scope: string }> {
+): Promise<{ runId: string; scope: string; proposing: boolean }> {
   const project = await getProject(access.organisation.id, projectId);
   if (!project) throw new ProjectRefused("That project no longer exists.");
   if (project.status !== ACTIVE) {
@@ -552,15 +557,36 @@ export async function startProjectRun(
   }
 
   const framework = await resolveFramework(access.organisation.id);
-  if (framework.clauseCount === 0) {
-    throw new ProjectRefused(
-      "There are no reference standards indexed yet, so there is nothing to measure against.",
-    );
-  }
+  // Two different kinds of nothing, and they are not interchangeable — see
+  // `libraryState`. A library that was never filled in is a customer who needs
+  // standards; a library whose every clause has been suspended is a customer
+  // who has told us what they require and then set it aside, and proposing them
+  // a fresh one would be an argument rather than an answer.
+  const library = libraryState(framework);
+  if (library === "all-suspended") throw new ProjectRefused(ALL_SUSPENDED_MESSAGE);
 
-  const findingsToAssess = framework.clauseCount * (
-    project.designRelationship === "alternatives" ? ready.length : 1
-  );
+  /**
+   * An empty library is no longer a refusal.
+   *
+   * It was, and the refusal was correct as far as it went: with no clauses
+   * there is nothing to measure against, and a finding is always a verdict on a
+   * clause. It was also useless to the customer it was shown to, whose problem
+   * is not this design but that they have no standards — and telling them so
+   * and stopping leaves them exactly where they started.
+   *
+   * So the press is accepted and the run is opened for a different purpose. It
+   * reads the designs and proposes the library the organisation needs, writing
+   * no finding at all. See AssessmentRun.purpose and Workers/aidp/coverage.py.
+   */
+  const proposing = library === "empty";
+
+  // Nought when proposing, and it has to be: `totalClauses` is what the
+  // progress bar counts up to and what a reader takes for the size of the
+  // assessment. A proposal assesses nothing, and claiming otherwise here is how
+  // a run with no findings comes to look like a design that passed.
+  const findingsToAssess = proposing
+    ? 0
+    : framework.clauseCount * (project.designRelationship === "alternatives" ? ready.length : 1);
   const runId = await prisma.$transaction(async (tx) => {
     // A live run with no live job will never move: its job was removed before a
     // worker took it, and it holds the one live-run slot. Cleared here rather
@@ -609,6 +635,7 @@ export async function startProjectRun(
           .filter((design) => !ready.some((candidate) => candidate.id === design.id))
           .map((design) => design.id),
         totalClauses: findingsToAssess,
+        purpose: proposing ? "propose_standards" : "assess",
         // Not "retrieval" outright any more. A project of several designs still
         // searches — reading them as one text would put three "page 4"s in front
         // of a judge whose every quote is checked by page — and `_resolve_mode`
@@ -639,6 +666,9 @@ export async function startProjectRun(
   const designs = ready.length === 1 ? "1 design" : `${ready.length} designs`;
   return {
     runId,
-    scope: `${designs} against ${describeScope(framework)}`,
+    scope: proposing
+      ? `${designs}, for the standards this organisation has none of`
+      : `${designs} against ${describeScope(framework)}`,
+    proposing,
   };
 }

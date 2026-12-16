@@ -156,6 +156,7 @@ export default async function DocumentPage({
     ? {
         id: run.id,
         state: run.state,
+        purpose: run.purpose,
         totalClauses: run.totalClauses,
         completedClauses: run.completedClauses,
         frameworkName: run.framework.name,

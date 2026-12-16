@@ -169,6 +169,9 @@ export default async function ReportPage({
     counts,
     unsettled,
     unreviewed,
+    // Not `findings.length`: the question is what the run was measured against,
+    // and an empty report is exactly where those two answers diverge.
+    measuredAgainst: run.totalClauses,
   });
 
   const triggered = criteria.filter((result) => result.triggered);

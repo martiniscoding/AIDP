@@ -50,6 +50,16 @@ export async function routingFor(requestId: string): Promise<Routing | null> {
     });
     if (!request?.runId) return null;
 
+    // What the run actually measured. A proposal run never reaches here — it is
+    // not attached to a request at all — but the rule this feeds refuses to
+    // approve a submission measured against nothing, and it can only refuse
+    // what it is told. Read from the run rather than assumed from the findings,
+    // because "no findings" is precisely the case the two have to tell apart.
+    const run = await prisma.assessmentRun.findUnique({
+      where: { id: request.runId },
+      select: { totalClauses: true },
+    });
+
     const findings = await prisma.finding.findMany({
       where: { runId: request.runId },
       select: {
@@ -82,6 +92,7 @@ export async function routingFor(requestId: string): Promise<Routing | null> {
       counts,
       unsettled,
       unreviewed,
+      measuredAgainst: run?.totalClauses ?? 0,
     });
 
     return { ...step, counts, unsettled, unreviewed, total };

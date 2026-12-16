@@ -1582,6 +1582,34 @@ model AssessmentRun {
   // "queued" | "running" | "complete" | "failed"
   state String @default("queued")
 
+  /// What this run is for: "assess" | "propose_standards".
+  ///
+  /// A string with its vocabulary in this comment, not an enum, for the reason
+  /// every other state column here is: a vocabulary that grows should not cost
+  /// a migration.
+  ///
+  /// **assess** — the ordinary thing. Every clause of the framework is fired at
+  /// the design and a `Finding` is written per clause.
+  ///
+  /// **propose_standards** — the organisation has no standards at all, so there
+  /// is nothing to measure against and no finding can exist: a finding is
+  /// always a verdict on a clause, and there are no clauses. Rather than refuse
+  /// the press, the run reads the design and proposes the library the customer
+  /// would need, into `coverage` — which is already the column for "what does
+  /// this design do that no rule governs, and which standards would".
+  ///
+  /// Two things follow from that, and both are load-bearing:
+  ///
+  ///   * A run of this purpose writes NO findings, and `totalClauses` is 0. Any
+  ///     reader that treats zero findings as "nothing is breached" is wrong
+  ///     about this run — see `measuredAgainst` in src/lib/ingest/next-step.ts,
+  ///     which is why that function may never auto-approve one.
+  ///   * It is not a compliance answer and must never be presented as one. It
+  ///     does not move a request through the submission workflow, and the
+  ///     request stays in "ready" so the same press works once the library has
+  ///     been filled in.
+  purpose String @default("assess")
+
   /// Progress, so a run over a hundred clauses can show more than a spinner.
   totalClauses     Int @default(0)
   completedClauses Int @default(0)

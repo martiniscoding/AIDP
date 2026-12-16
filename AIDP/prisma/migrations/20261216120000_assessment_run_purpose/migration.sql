@@ -1,0 +1,28 @@
+-- What a run is for.
+--
+-- Until now there was one answer and it did not need saying: a run fires every
+-- clause of the framework at a design and writes a finding per clause. That
+-- left one customer unserved — the one with no standards at all. A finding is
+-- always a verdict on a clause, so with no clauses there is nothing a run can
+-- say, and all three assess buttons refused the press outright.
+--
+-- Refusing is correct as far as it goes, and useless to somebody whose actual
+-- problem is that they have no library. The engine already knows how to answer
+-- them: coverage.py reports the parts of a design no clause governs AND the
+-- standards that would. It simply could not run, because it is written as a
+-- subtraction from a clause catalogue and could not subtract from nothing.
+--
+-- So a run gains a purpose. "propose_standards" skips the clause loop entirely,
+-- reads the design, and writes the library the customer would need into the
+-- "coverage" column that already holds exactly that shape of answer.
+--
+-- Additive and backfilled by the default: every run already on disk was an
+-- assessment, which is what 'assess' says.
+--
+-- The one thing a reader must not do with this column is ignore it. A
+-- propose_standards run has zero findings and totalClauses = 0, and anything
+-- that reads "no findings" as "nothing is breached" is wrong about it — see
+-- next-step.ts, which may never auto-approve a submission measured against an
+-- empty library.
+ALTER TABLE "assessment_run"
+    ADD COLUMN "purpose" TEXT NOT NULL DEFAULT 'assess';

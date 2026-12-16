@@ -229,6 +229,13 @@ CONFIRM_CONFIDENCE = 0.7
 # "has credit" was true right up until clause nine.
 MIN_CREDIT_PER_CLAUSE = 0.002
 
+# The same floor for one whole-design read, which is what a standards proposal
+# costs per reading. An order of magnitude above a clause call because it is a
+# different shape of call: a clause is one question against a cached document,
+# and this is the whole design in and a library out, uncached because each
+# reading is deliberately independent. See `_propose`.
+MIN_CREDIT_PER_READ = 0.05
+
 # The longest rationale kept.
 #
 # This was 280, and 280 was the cause of the worst output this engine produced.
@@ -620,7 +627,20 @@ def handle(job: Job, heartbeat) -> None:
             queue.complete(conn, job, chain=False)
         return
 
-    if not clauses:
+    # What this run was opened to do. A run with no clauses is ordinarily a
+    # broken one — there is nothing to measure against and no finding can exist,
+    # since a finding is always a verdict on a clause. For one customer it is
+    # not broken at all: the organisation has no standards yet, and what they
+    # need from a design is not a verdict on it but the library it shows they
+    # are missing. The app opens that run with this purpose rather than refusing
+    # the press. See AssessmentRun.purpose, and `coverage.propose`.
+    #
+    # Read off the row rather than inferred from `not clauses`, so the two
+    # cannot be confused: a framework that lost its clauses to a bad re-parse is
+    # still a failure and still says so.
+    proposing = run.get("purpose") == "propose_standards"
+
+    if not clauses and not proposing:
         _fail(run_id, "The framework contains no clauses. Ingest a reference document first.")
         raise RuntimeError("framework has no clauses")
 
@@ -633,6 +653,15 @@ def handle(job: Job, heartbeat) -> None:
             else "The design this assessment was opened for no longer exists.",
         )
         raise RuntimeError(f"run {run_id} has no designs in scope")
+
+    # Nothing below this line applies to a proposal: there is no clause to
+    # retrieve for, no verdict to guard and no finding to commit. It reads the
+    # design and writes a library. Handled in its own function rather than as
+    # branches through the clause loop, because every one of those branches
+    # would be a place for a proposal to be mistaken for an assessment.
+    if proposing:
+        _propose(job, run, scope, heartbeat)
+        return
 
     # Before any retrieval. A document embedded under an earlier embedding model
     # has no vectors that search can see, and a clause judged on an empty
@@ -950,6 +979,85 @@ def handle(job: Job, heartbeat) -> None:
     # Carries the clauses that could not be judged, so the run can say its
     # coverage was not total rather than reporting a clean completion.
     _complete(job, run_id, refused)
+
+
+def _propose(job: Job, run: dict, scope: designs.Scope, heartbeat) -> None:
+    """Propose the standards library this organisation has none of.
+
+    Not an assessment, and the whole of this function is arranged so that it
+    cannot be read as one. No clause is judged, no finding is written, and
+    `totalClauses` stays 0 — which is exactly why the run carries a purpose and
+    why `next_step` may never auto-approve a submission measured against an
+    empty library. Zero findings here means nothing was measured, not that
+    nothing was breached.
+
+    What it does run is the two passes that never needed a clause in the first
+    place. The support dates are facts about the products the design names and
+    are as true without a library as with one; the improvements are what an
+    experienced reviewer would ask of the design beyond any standard. A customer
+    who has no standards yet gets both, and gets the library proposal besides.
+    """
+    run_id = run["id"]
+    reads = max(1, get_config().coverage_reads)
+    calls = reads * max(1, len(scope.designs))
+
+    progress.step("Preparing to propose standards")
+    # Before the first call, for the reason the clause loop checks before the
+    # first clause: a proposal that dies halfway leaves a library with three
+    # disciplines in it, which is worse than none because somebody will adopt it
+    # believing it whole.
+    _refuse_without_credit(calls, each=MIN_CREDIT_PER_READ, what="readings of the design")
+
+    note = _with_unready(
+        "No standards were indexed when this ran, so nothing was measured against anything. "
+        "What follows is the library this design shows the organisation needs — a proposal "
+        "for whoever will own the standards, and not a verdict on the design.",
+        scope,
+    )
+    _start(
+        run_id,
+        total=0,
+        completed=0,
+        model=llm.model_name()[1],
+        # The design is read whole, every time. There is no clause to retrieve
+        # passages for, so there is nothing search could even be asked.
+        mode="document",
+        note=note,
+    )
+    logs.info(
+        log,
+        "proposing standards",
+        runId=run_id,
+        designs=designs.describe(scope),
+        reads=reads,
+    )
+
+    progress.step("Reading the design for the standards it needs")
+    heartbeat()
+    coverage.propose(run, scope.designs)
+
+    # The same two passes the assessment ends with, in the same order and for
+    # the same reason: the support facts are established first so the
+    # suggestions can name the version to move to rather than asking somebody to
+    # go and check. See the note on this ordering in `handle`.
+    progress.step("Checking the technologies' support dates")
+    heartbeat()
+    support = lifecycle.record(run, scope.designs)
+
+    progress.step("Suggesting improvements to the design")
+    heartbeat()
+    advice.record(
+        run,
+        scope.designs,
+        lifecycle=lifecycle.for_advice(
+            support, scope.designs, document_id=run.get("documentId")
+        ),
+    )
+
+    # No `refused` tally: nothing was judged, so there is no partial coverage to
+    # confess to. Whether the proposal itself came back is recorded on the
+    # coverage blob by `coverage.propose`, which never raises.
+    _complete(job, run_id)
 
 
 def _suggest_again(job: Job, run_id: str, heartbeat) -> None:
@@ -3666,7 +3774,9 @@ def _reference(clause: dict) -> str:
     return f"{base} › {tail}" if tail else base
 
 
-def _refuse_without_credit(pending: int) -> None:
+def _refuse_without_credit(
+    pending: int, *, each: float = MIN_CREDIT_PER_CLAUSE, what: str = "clauses"
+) -> None:
     """Stop before the first clause when the key is already empty.
 
     Dying halfway is the worst outcome this stage has. The credits are spent
@@ -3704,12 +3814,13 @@ def _refuse_without_credit(pending: int) -> None:
         return
     if left is None:
         return
-    needed = pending * MIN_CREDIT_PER_CLAUSE
+    needed = pending * each
     logs.info(
         log,
         "credit before the run",
         remaining=round(left, 4),
-        clauses=pending,
+        units=pending,
+        unit=what,
         leastNeeded=round(needed, 4),
     )
     # Not `left <= 0`. A balance can be positive and still nowhere near enough,
@@ -3720,7 +3831,7 @@ def _refuse_without_credit(pending: int) -> None:
     if left < needed:
         raise llm.QuotaExhausted(
             f"{credentials.whose()} has {round(left, 4)} left and this run needs at "
-            f"least {round(needed, 4)} for {pending} clauses; add credits and re-run"
+            f"least {round(needed, 4)} for {pending} {what}; add credits and re-run"
         )
 
 

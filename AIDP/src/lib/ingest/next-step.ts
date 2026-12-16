@@ -53,11 +53,45 @@ export type NextStepInput = {
   /** Findings nobody has reviewed yet. Not a blocker — approving an unread
    *  report is a call an architect is entitled to make — but worth saying. */
   unreviewed: number;
+  /**
+   * How many clauses this submission was actually measured against — the run's
+   * `totalClauses`.
+   *
+   * Required rather than optional, so that a new call site has to answer it.
+   *
+   * Every branch below reasons from the findings, and findings are a safe
+   * proxy for "what is wrong with this" only while something was measured. At
+   * nought clauses there are necessarily nought findings, and the rule as
+   * written read that as a clean submission and approved it: "nothing it was
+   * measured against is breached" — true, and the truth it is hiding is that it
+   * was measured against nothing.
+   *
+   * That is reachable. A run whose purpose is to propose a standards library
+   * judges no clause at all (see AssessmentRun.purpose), and an organisation
+   * whose every clause is suspended has an empty framework in all but name.
+   * This is the same failure the note at the top of this file describes for
+   * unsettled findings — the engine saying nobody has looked at this, and the
+   * workflow answering then approve it — and it gets the same answer.
+   */
+  measuredAgainst: number;
 };
 
 export function nextStep(input: NextStepInput): NextStep {
   const blocking = input.counts.critical + input.counts.high;
   const significant = input.significance === "significant";
+
+  // Before every other branch, because every other branch reads an absence of
+  // findings as an absence of problems. See `measuredAgainst`.
+  if (input.measuredAgainst <= 0) {
+    return {
+      route: "architect",
+      headline: "An architect has to review this",
+      because:
+        "Nothing was measured: there were no standards in force when this ran, so no clause " +
+        "was judged and no finding could be raised. An empty report here means nobody has " +
+        "checked this submission, not that there is nothing to find.",
+    };
+  }
 
   // Critical findings and a significant change is the board's case, and the
   // only one the brief sends there by default.

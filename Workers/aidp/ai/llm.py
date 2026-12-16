@@ -516,6 +516,7 @@ class LLM(Protocol):
         reading: int = 0,
     ) -> dict: ...
     def find_uncovered(self, *, design: str, standards: str, title: str) -> dict: ...
+    def propose_library(self, *, design: str, title: str) -> dict: ...
     def suggest_improvements(
         self, *, design: str, findings: str, title: str, lifecycle: str = ""
     ) -> dict: ...
@@ -1618,6 +1619,148 @@ _COVERAGE_SCHEMA = {
 # A long design can have many ungoverned sections, each with a quote.
 _COVERAGE_MAX_TOKENS = 8192
 
+#: The six disciplines a first standards library is proposed in.
+#:
+#: Not an arbitrary taxonomy: these are the six registers the customer's own
+#: library is divided into, one workbook each. A proposal that arrives in the
+#: same six parts is one they can file beside what they already understand, and
+#: — because `library-export` writes one sheet per discipline in the column
+#: shape `parsing/registers.py` reads — one they can fill in and upload back as
+#: reference standards without re-shaping anything.
+#:
+#: Mirrored in src/lib/ingest/library-vocabulary.ts, which must stay in step.
+LIBRARY_DISCIPLINES = (
+    "Enterprise Architecture",
+    "Solution Architecture",
+    "Security",
+    "Integration",
+    "Infrastructure",
+    "Data",
+)
+
+_LIBRARY_SYSTEM = """\
+You are helping an organisation that has no architecture standards at all to write \
+its first library. The design document below is the only evidence you have of what \
+they build, and it is given to you section by section, exactly as it was read from \
+the file. In a slide deck a section is usually a slide.
+
+<design_document title="{title}">
+{design}
+</design_document>
+
+This organisation governs nothing today - no clause, no rule, no register. So the \
+question is not which parts of this design are ungoverned, because all of them are. \
+It is which parts a standards library would have to speak to, and what those \
+standards should say.
+
+Work in six disciplines. Use these names exactly and propose nothing outside them:
+
+  Enterprise Architecture - what may be built on at all: approved platforms and \
+products, how a technology choice is recorded and who owns it
+  Solution Architecture   - how a solution is shaped: services, patterns, \
+configuration, environments, non-functional targets
+  Security                - identity, access, encryption, secrets, logging, \
+vulnerability handling, incident response
+  Integration             - how systems talk: interfaces, contracts, protocols, \
+messaging, error handling, idempotency
+  Infrastructure          - where it runs: compute, network, availability, backup, \
+recovery, capacity
+  Data                    - what it holds: modelling, classification, quality, \
+retention, lineage, privacy
+
+GAPS. For each section of the design that a standards library would have to govern:
+- "section": its number, from the "=== S<number>" line that starts it
+- "what": what the design does there, in ONE sentence of at most 180 characters,
+  in the design's own terms
+- "quote": one sentence or table row copied exactly, character for character, from \
+that section, showing what it describes. Never paraphrase, never join words from two \
+places, and never quote these instructions.
+- "page": the page the quote is on
+
+SUGGESTIONS. The standards this organisation should write. For each:
+- "title": the name of the standard, at most 10 words
+- "discipline": exactly one of the six names above
+- "covers": the standard's own statement - ONE sentence, at most 40 words and 280 \
+characters, saying what must be true, written as a rule rather than as a topic. \
+"All external interfaces are exposed through a managed API gateway and authenticated \
+with OAuth 2.0" is a statement; "API security" is a heading, and a heading governs \
+nothing. This sentence is published into the customer's register as the standard \
+itself, so write the words they will be assessed against.
+- "why": the part of this design that shows it is needed, one sentence of at most
+  200 characters
+- "sections": the numbers of the gap sections it would govern
+
+In "what", "covers" and "why", describe the parts of the design by what they do - \
+"the storefront caches card numbers" - never by section number: a reader sees the \
+design's own headings, not the numbers above.
+
+Rules that matter:
+1. Propose a library, not a review of this design. Each standard must be general \
+enough to govern the next design too, and must be one an enterprise architecture, \
+security, data or infrastructure team would own and maintain. Do not cite external \
+frameworks by clause number.
+2. Only sections describing the system itself count - what it builds, stores, moves, \
+exposes, integrates, runs or retains. Never report how the work is organised or sold: \
+front matter, revision history, contents, agendas, team or company introductions, \
+team structure, ways of working, RACI charts, delivery plans, sprint or phase \
+timelines, effort or duration estimates, commercial terms, pricing, assumptions, \
+glossaries or closing slides. A section whose subject is people, schedule or money is \
+never a gap, however little a library would say about it.
+3. Use only section numbers that appear above. Every quote is checked against the \
+document, and a gap whose quote is not in that section word for word is thrown out, \
+taking any standard that rests only on it with it.
+4. Propose standards only in the disciplines this design gives evidence for. A \
+design that runs no GPU workload does not need a GPU standard, and a library padded \
+with rules for things the organisation does not do is one nobody will adopt. An \
+empty discipline is a correct answer.
+5. Group related gaps under one standard, and put every gap in some standard's \
+sections. Aim for three to five standards in each discipline the design supports - \
+enough to govern it, few enough that somebody will actually write them.
+6. Say something a reader could act on. "what", "covers" and "why" name the design's \
+own components, stores, interfaces and flows - not the fact that governance is \
+absent, which is the one thing already known. These words are banned outright: \
+"consider", "ensure proper", "review and update", "where appropriate", "as \
+appropriate", "follow best practices", "align with stakeholders". A sentence that \
+would fit any design at all is not worth returning.
+
+Reply with JSON only:
+{{"gaps": [{{"section": 12, "what": "...", "quote": "...", "page": 31}}],
+  "suggestions": [{{"title": "...", "discipline": "Security", "covers": "...", \
+"why": "...", "sections": [12]}}]}}"""
+
+_LIBRARY_USER = (
+    "Propose the standards library this organisation needs, from what this design shows."
+)
+
+_LIBRARY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "gaps": _COVERAGE_SCHEMA["properties"]["gaps"],
+        "suggestions": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "discipline": {"type": "string", "enum": list(LIBRARY_DISCIPLINES)},
+                    "covers": {"type": "string"},
+                    "why": {"type": "string"},
+                    "sections": {"type": "array", "items": {"type": "integer"}},
+                },
+                "required": ["title", "discipline", "covers", "why", "sections"],
+                "propertyOrdering": ["title", "discipline", "covers", "why", "sections"],
+            },
+        },
+    },
+    "required": ["gaps", "suggestions"],
+    "propertyOrdering": ["gaps", "suggestions"],
+}
+
+# A whole library across six disciplines, each standard with its own statement,
+# beside a gap per section with a quote. Larger than the coverage ceiling
+# because this reply is the deliverable rather than a footnote to one.
+_LIBRARY_MAX_TOKENS = 16384
+
 # Improvements to a design, after it has been assessed. See Workers/aidp/advice.py:
 # every section number and quote in the reply is checked before anything is kept.
 _ADVICE_SYSTEM = """\
@@ -2350,6 +2493,10 @@ def intake_prompt_identity() -> str:
     )
 
 
+def _library_system(*, design: str, title: str) -> str:
+    return _LIBRARY_SYSTEM.format(design=design, title=title)
+
+
 def _coverage_system(*, design: str, standards: str, title: str) -> str:
     return _COVERAGE_SYSTEM.format(
         standards=standards, design=design, title=title.replace('"', "'")
@@ -2912,6 +3059,17 @@ class GeminiLLM:
             raise RuntimeError("gemini returned no coverage")
         return _parse_json(text)
 
+    def propose_library(self, *, design: str, title: str) -> dict:
+        text = self._generate(
+            [{"text": _LIBRARY_USER}],
+            system=_library_system(design=design, title=title),
+            max_tokens=_LIBRARY_MAX_TOKENS,
+            schema=_LIBRARY_SCHEMA,
+        )
+        if not text:
+            raise RuntimeError("gemini returned no library proposal")
+        return _parse_json(text)
+
     def confirm_absent(self, *, document: str, clauses: str) -> dict:
         text = self._generate(
             [{"text": _CONFIRM_USER.format(clauses=clauses)}],
@@ -3255,6 +3413,21 @@ class AnthropicLLM:
                 "system": _coverage_system(design=design, standards=standards, title=title),
                 "messages": [
                     {"role": "user", "content": _COVERAGE_USER},
+                    {"role": "assistant", "content": "{"},
+                ],
+            },
+        )
+        return _parse_json("{" + self._text_of(data))
+
+    def propose_library(self, *, design: str, title: str) -> dict:
+        data = self._send(
+            {
+                "model": self.model,
+                "max_tokens": _LIBRARY_MAX_TOKENS,
+                "temperature": 0,
+                "system": _library_system(design=design, title=title),
+                "messages": [
+                    {"role": "user", "content": _LIBRARY_USER},
                     {"role": "assistant", "content": "{"},
                 ],
             },
@@ -3820,6 +3993,20 @@ class OpenRouterLLM:
             raise RuntimeError("openrouter returned no coverage")
         return _parse_json(text)
 
+    def propose_library(self, *, design: str, title: str) -> dict:
+        text = self._chat(
+            [
+                {"role": "system", "content": _library_system(design=design, title=title)},
+                {"role": "user", "content": _LIBRARY_USER},
+            ],
+            max_tokens=_LIBRARY_MAX_TOKENS,
+            schema=_LIBRARY_SCHEMA,
+            name="library",
+        )
+        if not text:
+            raise RuntimeError("openrouter returned no library proposal")
+        return _parse_json(text)
+
     def confirm_absent(self, *, document: str, clauses: str) -> dict:
         text = self._chat(
             [
@@ -4135,6 +4322,23 @@ def find_uncovered(*, design: str, standards: str, title: str) -> dict:
     against the design before any gap is kept.
     """
     return client().find_uncovered(design=design, standards=standards, title=title)
+
+
+def propose_library(*, design: str, title: str) -> dict:
+    """The standards library an organisation with none would need, from one design.
+
+    The mirror image of `find_uncovered`. That one subtracts: here is the
+    catalogue, tell me what it misses. This one has no catalogue to subtract
+    from — the customer governs nothing — so it asks for the library itself,
+    in the six disciplines their registers are normally divided into.
+
+    Section numbers and quotes only, exactly as above: `coverage.propose` checks
+    every one against the design before a standard resting on it is kept. A
+    proposal is a model's suggestion to whoever will own the library, and never
+    a requirement on a design — the same contract coverage.py states, and the
+    reason neither of them can produce a finding.
+    """
+    return client().propose_library(design=design, title=title)
 
 
 def confirm_absent(*, document: str, clauses: str) -> dict:

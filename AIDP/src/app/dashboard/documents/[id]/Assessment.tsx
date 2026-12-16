@@ -59,6 +59,7 @@ import { startProjectAssessment } from "../../projects/actions";
 import { Ticker } from "../Ticker";
 import { useLiveProgress } from "../useLiveProgress";
 import { CoverageGaps } from "./CoverageGaps";
+import { ProposedLibrary } from "./ProposedLibrary";
 import { SeverityTag } from "./SeverityTag";
 import { Improvements } from "./Improvements";
 import { Lifecycle } from "./Lifecycle";
@@ -184,6 +185,17 @@ export type ProjectRef = { id: string; name: string };
 export type RunView = {
   id: string;
   state: string;
+  /**
+   * What this run was for: "assess" | "propose_standards".
+   *
+   * A proposal judged no clause and wrote no finding, because the organisation
+   * had no standards for one to be about. Every control below that counts,
+   * filters or grades findings is meaningless on one, and worse than
+   * meaningless — a scorecard of zeroes reads as a design that passed. So the
+   * two are drawn as different things rather than the same thing with empty
+   * numbers. See AssessmentRun.purpose.
+   */
+  purpose: string;
   totalClauses: number;
   completedClauses: number;
   frameworkName: string;
@@ -592,6 +604,9 @@ export function Assessment({
   const queued = run?.state === "queued" && !orphaned;
   const assessing = run?.state === "running" && !orphaned;
   const inFlight = queued || assessing;
+  // Read off the run rather than from "no findings", which is the inference
+  // this whole branch exists to stop anybody making.
+  const proposing = run?.purpose === "propose_standards";
   // Worst first, then the findings that share one cause read together rather
   // than scattered down the list. See orderByCause.
   const shown = orderByCause(applyLens(findings, lens), run?.rootCauses ?? null);
@@ -664,11 +679,14 @@ export function Assessment({
             Assessment
           </h2>
           <p className="mt-1 text-[12.5px] text-ink/64">
-            {run
-              ? `${run.frameworkName} v${run.frameworkVersion}` +
-                (run.model ? ` · ${run.model}` : "") +
-                (run.mode === "document" ? " · read the whole document" : " · by search")
-              : "Measure this design against every clause in the standards library."}
+            {proposing && run
+              ? "No standards in force — read for the standards this design needs" +
+                (run.model ? ` · ${run.model}` : "")
+              : run
+                ? `${run.frameworkName} v${run.frameworkVersion}` +
+                  (run.model ? ` · ${run.model}` : "") +
+                  (run.mode === "document" ? " · read the whole document" : " · by search")
+                : "Measure this design against every clause in the standards library."}
             {decisionsInForce > 0 && (
               <>
                 {" · "}
@@ -757,7 +775,15 @@ export function Assessment({
 
       {inFlight && run && <RunProgress run={run} />}
 
-      {run && !inFlight && (
+      {run && !inFlight && proposing && (
+        <ProposedLibrary
+          coverage={run.coverage}
+          runId={run.id}
+          designCount={run.designCount}
+        />
+      )}
+
+      {run && !inFlight && !proposing && (
         <Tabs
           tab={tab}
           setTab={setTab}
@@ -776,7 +802,7 @@ export function Assessment({
           verdict filter: these are passages of the design, not clauses, and
           listing them through the same control as a verdict was what made
           "Absent" look like a fifth verdict. */}
-      {run && !inFlight && tab === "uncovered" && (
+      {run && !inFlight && !proposing && tab === "uncovered" && (
         <CoverageGaps
           coverage={run.coverage}
           frameworkName={run.frameworkName}
@@ -786,7 +812,7 @@ export function Assessment({
         />
       )}
 
-      {run && tab === "compliance" && (findings.length > 0 || run.coverage !== null) && (
+      {run && !proposing && tab === "compliance" && (findings.length > 0 || run.coverage !== null) && (
         <>
           {/* Coverage across the framework. Also the filter.
 
@@ -938,7 +964,7 @@ export function Assessment({
         />
       )}
 
-      {run && tab === "compliance" && findings.length === 0 && !inFlight && run.coverage === null && (
+      {run && !proposing && tab === "compliance" && findings.length === 0 && !inFlight && run.coverage === null && (
         <p className="rounded-xl border border-line bg-card px-5 py-8 text-center text-[13.5px] text-ink/64">
           No findings recorded. The run may have failed before it reached a clause.
         </p>
@@ -956,8 +982,8 @@ export function Assessment({
           finished suggestions and technology dates behind a verdict about the
           clause loop. Each reads its own payload's state and says so itself,
           including when it failed, which is why an empty tab is still offered. */}
-      {run && !inFlight && tab === "technology" && <Lifecycle lifecycle={run.lifecycle} />}
-      {run && !inFlight && tab === "improvements" && (
+      {run && !inFlight && !proposing && tab === "technology" && <Lifecycle lifecycle={run.lifecycle} />}
+      {run && !inFlight && !proposing && tab === "improvements" && (
         <Improvements advice={run.advice} runId={run.id} />
       )}
     </section>

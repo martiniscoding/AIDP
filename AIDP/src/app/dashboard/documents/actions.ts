@@ -6,7 +6,13 @@ import { prisma } from "@/lib/prisma";
 import { NoAccess, requireAccess } from "@/lib/access/gate";
 import { canManageStandards } from "@/lib/access/roles";
 import { NotAMember, requireMembership } from "@/lib/ingest/org";
-import { describeScope, resolveFramework, runJobWhere } from "@/lib/ingest/assessment";
+import {
+  ALL_SUSPENDED_MESSAGE,
+  describeScope,
+  libraryState,
+  resolveFramework,
+  runJobWhere,
+} from "@/lib/ingest/assessment";
 import { promoteFinding } from "@/lib/ingest/decisions";
 import type { DecisionScope } from "@/lib/ingest/decision-effects";
 import { OutcomeRefused, record as recordRunOutcome } from "@/lib/ingest/outcomes";
@@ -295,13 +301,15 @@ export async function startAssessment(
     }
 
     const framework = await resolveFramework(document.organisationId);
-    if (framework.clauseCount === 0) {
-      return {
-        ok: false,
-        message:
-          "There are no reference standards indexed yet, so there is nothing to measure against.",
-      };
+    // See the same branch in `startProjectRun`: an empty library and a wholly
+    // suspended one are different situations and get different answers. A
+    // library that is merely empty is not refused at all — the run is opened to
+    // propose one instead. The reasoning is written out there.
+    const library = libraryState(framework);
+    if (library === "all-suspended") {
+      return { ok: false, message: ALL_SUSPENDED_MESSAGE };
     }
+    const proposing = library === "empty";
 
     const runId = await prisma.$transaction(async (tx) => {
       // A live run with no live analyse job will never move: its job was
@@ -334,10 +342,25 @@ export async function startAssessment(
           documentId,
           frameworkId: framework.id,
           designRelationship: document.project?.designRelationship ?? "components",
-          totalClauses: framework.clauseCount,
+          // Nought when proposing: a proposal measures nothing, and a
+          // `totalClauses` that says otherwise is how a run with no findings
+          // comes to read as a design that passed.
+          totalClauses: proposing ? 0 : framework.clauseCount,
+          purpose: proposing ? "propose_standards" : "assess",
           // "both" starts with search; the worker opens the whole-document run
           // when this one completes, since a document can have one live run.
-          mode: mode === "document" ? "document" : mode === "both" ? "retrieval" : mode,
+          //
+          // None of that applies to a proposal. There is no clause to retrieve
+          // passages for, so there is no search to compare whole-document
+          // reading against, and whichever mode was asked for is not a question
+          // about this run. It reads the design whole, once per reading.
+          mode: proposing
+            ? "document"
+            : mode === "document"
+              ? "document"
+              : mode === "both"
+                ? "retrieval"
+                : mode,
         },
         select: { id: true },
       });
@@ -347,7 +370,13 @@ export async function startAssessment(
           documentId,
           stage: "analyse",
           correlationId: randomUUID(),
-          payload: mode === "both" ? { runId: run.id, then: "document" } : { runId: run.id },
+          // No second run to chain when proposing, for the reason the mode
+          // above is pinned: "compare both" compares two ways of reading a
+          // design against clauses, and there are none.
+          payload:
+            mode === "both" && !proposing
+              ? { runId: run.id, then: "document" }
+              : { runId: run.id },
         },
       });
       return run.id;
@@ -357,8 +386,10 @@ export async function startAssessment(
     revalidatePath(`/dashboard/documents/${documentId}`);
     return {
       ok: true,
-      message:
-        mode === "document"
+      message: proposing
+        ? "There are no standards to measure this against, so it is being read for the " +
+          "standards your organisation needs instead. Nothing here is a verdict on the design."
+        : mode === "document"
           ? `Reading the whole document against ${scope}.`
           : mode === "both"
             ? `Assessing against ${scope} twice — by search, then by reading the whole document — so the two can be compared.`

@@ -46,6 +46,10 @@ const step = (over: Partial<NextStepInput> = {}) =>
     counts: counts(),
     unsettled: 0,
     unreviewed: 0,
+    // A real framework, unless a case says otherwise. Every check below reads
+    // an absence of findings as an absence of problems, and that is only sound
+    // while something was measured — which is the last section of this file.
+    measuredAgainst: 170,
     ...over,
   });
 
@@ -153,6 +157,53 @@ console.log("\nUnreviewed findings are mentioned, never blocking");
 const unread = step({ unreviewed: 7 });
 ok("they do not change the route", unread.route === "auto_approve", unread.route);
 ok("but they are said", unread.because.includes("7 findings has not been read"), unread.because);
+
+// ---------------------------------------------------------------------------
+console.log("\nA submission measured against nothing");
+
+// The same failure as the unsettled rows above, one step further back. There,
+// findings existed and could not be graded. Here no finding could exist at all:
+// an organisation with no standards in force has no clause for one to be about,
+// so the run judges nothing and the report is empty.
+//
+// Read by the four rows alone, that is "no Critical or High findings" and takes
+// the fast path. It is the engine saying nobody has checked this, and the
+// workflow answering then approve it — with no finding anywhere to hint
+// otherwise, which makes it the quietest version of this bug and the worst.
+const unmeasured = step({ measuredAgainst: 0 });
+ok("it is not approved", unmeasured.route !== "auto_approve", unmeasured.route);
+ok("it goes to an architect", unmeasured.route === "architect", unmeasured.route);
+ok(
+  "and says nothing was measured, rather than that nothing was breached",
+  unmeasured.because.includes("Nothing was measured"),
+  unmeasured.because,
+);
+ok(
+  "and spells out what an empty report means here",
+  unmeasured.because.includes("nobody has checked this submission"),
+  unmeasured.because,
+);
+
+// It outranks every other reason, because every other reason is read off
+// findings and there are none to read.
+ok(
+  "a clean, insignificant, fully reviewed submission is still not approved",
+  step({ measuredAgainst: 0, significance: "not_significant", unreviewed: 0 }).route !==
+    "auto_approve",
+);
+ok(
+  "and neither is a significant one — it does not fall through to the board",
+  step({ measuredAgainst: 0, significance: "significant" }).route === "architect",
+);
+
+// A guard against the obvious mis-fix: this must not fire for a real run that
+// simply came back clean.
+const measuredAndClean = step({ measuredAgainst: 1 });
+ok(
+  "one clause measured and nothing breached is approved as before",
+  measuredAndClean.route === "auto_approve",
+  measuredAndClean.route,
+);
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail === 0 ? 0 : 1);

@@ -1376,6 +1376,31 @@ export async function startAssessment(
   try {
     const started = await startProjectRun(access, request.projectId);
 
+    /**
+     * A proposal does not move the submission.
+     *
+     * `startProjectRun` answers an empty standards library by opening a run
+     * that proposes one rather than refusing the press — see the reasoning
+     * there. What comes back is a library, not an assessment: no clause was
+     * judged and no finding exists, so there is nothing for an architect to
+     * review and nothing for anybody to approve.
+     *
+     * So the request is deliberately left exactly where it was, in "ready",
+     * with no `runId` on it. That keeps three things true at once. The
+     * submission never enters "checking" for work that will not produce a
+     * report, so `advanceChecking` and /api/internal/advance-runs sweep past
+     * it untouched — a run belonging to no request in "checking" already
+     * matches nothing, which is their documented behaviour for a hand-started
+     * project run. The outcome vocabulary is never offered against a
+     * submission measured against nothing. And the same press works again, as
+     * an assessment this time, the moment the library has been filled in,
+     * which is what the comment below this block has always promised.
+     *
+     * The proposal is reached from the project rather than from the request,
+     * which is where the run actually hangs.
+     */
+    if (started.proposing) return started;
+
     // `updateMany` with `runId: null` in the filter: two presses land here at
     // once and only the first writes. The second's run is the one that loses,
     // which is why the index that keeps a project to one live run matters below

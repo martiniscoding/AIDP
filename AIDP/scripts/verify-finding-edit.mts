@@ -249,6 +249,9 @@ const before = nextStep({
   counts: counts(1),
   unsettled: 0,
   unreviewed: 0,
+  // A real framework. These two cases are about a reviewer's correction moving
+  // the route, which only means anything on a run that measured something.
+  measuredAgainst: 170,
 });
 ok("one critical finding routes a submission away from the fast path", before.route !== "auto_approve", before.route);
 
@@ -257,6 +260,7 @@ const after = nextStep({
   counts: counts(0),
   unsettled: 0,
   unreviewed: 0,
+  measuredAgainst: 170,
 });
 ok(
   "with it overturned, an insignificant submission can take the fast path",

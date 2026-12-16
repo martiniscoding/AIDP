@@ -10,6 +10,8 @@
  * Pure and dependency-free, so the report's client component can import it.
  */
 
+import { readDiscipline, type Discipline } from "./library-vocabulary";
+
 export type CoverageGap = {
   /** The design section's ordinal — the number the model was shown. */
   section: number;
@@ -36,6 +38,16 @@ export type CoverageGap = {
 
 export type StandardSuggestion = {
   title: string;
+  /**
+   * Which of the six disciplines this standard belongs in, or "" where the
+   * reply named none or named one this build does not know.
+   *
+   * Empty on every suggestion from an ordinary coverage pass, which reports
+   * what an existing library misses and is never asked to file what it finds.
+   * Filled on a library proposal, where the six disciplines are the shape of
+   * the answer — see library-vocabulary.ts.
+   */
+  discipline: Discipline | "";
   /** What the standard should govern. */
   covers: string;
   /** Why this design shows it is needed. */
@@ -70,6 +82,8 @@ export type CoverageView = {
   truncated: boolean;
   gaps: CoverageGap[];
   suggestions: StandardSuggestion[];
+  /** Whether this is a library proposal or an existing library's blind spots. */
+  purpose: CoveragePurpose;
   /**
    * Gaps and standards the model proposed that the checks refused: a quote not
    * in the section, a section already judged, or wording too generic to act on.
@@ -80,6 +94,22 @@ export type CoverageView = {
 };
 
 const STATES = ["complete", "failed", "skipped"] as const;
+
+/**
+ * Which question this blob answers.
+ *
+ * "coverage" is what an existing library does not reach. "propose" is the
+ * library itself, written for an organisation that has none — a different
+ * answer to a different question, stored in the same column because it is the
+ * same shape. Defaulted rather than required, so every blob written before the
+ * proposal existed reads as what it is.
+ *
+ * A reader that finds "propose" is looking at a run with no findings and
+ * `totalClauses` of 0, and must not read that as a design having passed. See
+ * AssessmentRun.purpose.
+ */
+const PURPOSES = ["coverage", "propose"] as const;
+export type CoveragePurpose = (typeof PURPOSES)[number];
 
 function text(value: unknown, limit: number): string {
   return typeof value === "string" ? value.trim().slice(0, limit) : "";
@@ -151,6 +181,7 @@ export function readCoverage(value: unknown): CoverageView | null {
       return [
         {
           title,
+          discipline: readDiscipline(entry.discipline),
           covers: text(entry.covers, 300),
           why: text(entry.why, 220),
           sections,
@@ -172,6 +203,7 @@ export function readCoverage(value: unknown): CoverageView | null {
 
   return {
     state,
+    purpose: PURPOSES.find((candidate) => candidate === raw.purpose) ?? "coverage",
     note: text(raw.note, 1000) || null,
     model: text(raw.model, 200) || null,
     sectionsRead: integer(raw.sections) ?? 0,
