@@ -635,7 +635,68 @@ def _most_quoted(found: list[dict]) -> dict:
     return max(found, key=lambda gap: (counts[gap["quote"]], len(gap["quote"])))
 
 
-def agree(reads: list[Checked], needed: int, *, titles_needed: int | None = None) -> Checked:
+
+#: Words a standard's title carries without distinguishing it from another.
+#:
+#: Half of these are the noun a register puts on the end of everything —
+#: "Standards", "Policy", "Controls" — and the rest are grammar. Stripping them
+#: is what lets "Infrastructure Configuration and Resilience" and
+#: "Infrastructure Configuration and Resilience Standards" be recognised as the
+#: one standard a customer would write once.
+_TITLE_NOISE = frozenset(
+    """
+    a an the and or of for in on to with across all any its their
+    standard standards policy policies framework frameworks guideline guidelines
+    requirement requirements practice practices management controls control
+    """.split()
+)
+
+
+def _title_words(title: str) -> frozenset[str]:
+    """What a standard's title says, with the register furniture taken off."""
+    return frozenset(whole_document.normalise(title).split()) - _TITLE_NOISE
+
+
+def _same_standard(left: frozenset[str], right: frozenset[str]) -> bool:
+    """Whether two titles name one standard: two words in every three of the shorter.
+
+    Keyed on the title alone, deliberately. The obvious alternative — same
+    discipline, same sections — merges far too much: a design's security
+    section genuinely wants an identity standard AND an encryption standard,
+    and its infrastructure section wants resilience AND provisioning. Those
+    share a discipline and a section and are not the same rule.
+
+    Measured against the shorter title rather than against both together, so a
+    short name still folds into a long one that contains it — "Identity and
+    Access" into "Security Controls for Identity, Access and Encryption". Over
+    both it would not: the longer title's extra words count against a match
+    they have nothing to do with.
+
+    From two words up, on both sides. A one-word title shares two thirds of
+    itself with anything that mentions it, so "Data" would swallow every data
+    standard in the proposal, and a title that says only "Data" is not
+    distinguishing one rule from another anyway.
+
+    Two thirds is where the observed pairs sit. It joins "Service Architecture
+    and Deployment Patterns" to "Service Design and Deployment Standards", and
+    "Backup, Recovery and Resilience" to "Infrastructure Resilience and Backup
+    Management" — each one standard a model wrote twice — while leaving
+    "Infrastructure Resilience and Backup" apart from "Infrastructure
+    Provisioning and Operational Management", which are two.
+    """
+    smaller = min(len(left), len(right))
+    if smaller < 2:
+        return False
+    return len(left & right) * 3 >= smaller * 2
+
+
+def agree(
+    reads: list[Checked],
+    needed: int,
+    *,
+    titles_needed: int | None = None,
+    gaps_needed: int | None = None,
+) -> Checked:
     """One answer out of several reads: what most of them saw.
 
     Asked the same question three times, a model does not answer it the same way
@@ -648,6 +709,17 @@ def agree(reads: list[Checked], needed: int, *, titles_needed: int | None = None
     So a gap is reported once `needed` reads found it, and the version stored is
     the one most of them quoted. A suggestion survives if any gap it points at
     did, and keeps the sections that survived.
+
+    `gaps_needed` lowers that bar for the gaps, as `titles_needed` does for the
+    wordings, and only the library proposal lowers it. The vote above answers
+    "is this section really ungoverned?", and on the proposal path that question
+    is already answered: the prompt tells the model the organisation governs
+    nothing at all, so every section is ungoverned by construction. What the
+    vote filters there is not a wrong answer but a read's attention, and it
+    filtered hard — four sections of twenty-two survived a design whose
+    solution, deployment, runtime and non-functional sections all describe the
+    system plainly. Every gap still has to quote its own section word for word
+    to get this far, which is the check that was doing the work.
 
     What was refused is summed across the reads rather than picked from one: it
     describes how the model behaved over the whole exercise.
@@ -667,27 +739,66 @@ def agree(reads: list[Checked], needed: int, *, titles_needed: int | None = None
             seen.setdefault(gap["section"], []).append(gap)
 
     kept: set[int] = set()
+    gap_bar = needed if gaps_needed is None else gaps_needed
     for section, found in sorted(seen.items()):
-        if len(found) < needed:
+        if len(found) < gap_bar:
             continue
         kept.add(section)
         # `reads` is how many of them saw it. Stored for a reader who wants to
         # know how sure this is, and ignored by anything that does not.
         out.gaps.append({**_most_quoted(found), "reads": len(found)})
 
-    titles: dict[str, dict] = {}
+    # Merged in a list rather than keyed by title, because the key that was
+    # used here could not see two spellings of one standard. `titles_needed`
+    # marks the proposal path, which is the only one that takes the looser
+    # match: the coverage path's vote already removes a title only one read
+    # offered, so near-duplicates do not reach it the way they reach this.
+    loose = titles_needed is not None
+    merged: list[dict] = []
+    keys: list[tuple[str, frozenset[str]]] = []
     for read in reads:
         for suggestion in read.suggestions:
             sections = sorted(number for number in suggestion["sections"] if number in kept)
             if not sections:
                 continue
-            key = whole_document.normalise(suggestion["title"])
-            held = titles.get(key)
+            entry = {**suggestion, "sections": sections, "reads": 1}
+            # Both keys are carried: the exact one the coverage path has always
+            # used, and the word set the proposal path matches on. Keeping the
+            # first means this change cannot move a coverage report, which is
+            # not the thing that was wrong.
+            mine = (whole_document.normalise(entry["title"]), _title_words(entry["title"]))
+            held = None
+            for index, other in enumerate(merged):
+                if not loose:
+                    if keys[index][0] == mine[0]:
+                        held = other
+                        break
+                    continue
+                # Discipline is part of a standard's identity here. The client's
+                # own registers carry "Access Control" under Security and "Data
+                # Access Control" under Data, and folding those together would
+                # file one register's rule in another's sheet.
+                if other.get("discipline") != entry.get("discipline"):
+                    continue
+                if keys[index][1] == mine[1] or _same_standard(keys[index][1], mine[1]):
+                    held = other
+                    break
             if held is None:
-                titles[key] = {**suggestion, "sections": sections, "reads": 1}
-            else:
-                held["sections"] = sorted(set(held["sections"]) | set(sections))
-                held["reads"] += 1
+                merged.append(entry)
+                keys.append(mine)
+                continue
+            held["sections"] = sorted(set(held["sections"]) | set(sections))
+            # The wording of whichever read was most sure of it, and on a tie
+            # the fuller sentence. The customer edits this either way; what
+            # must not happen is the fuller one losing to arrival order.
+            if (entry["reads"], len(entry.get("covers") or "")) > (
+                held["reads"],
+                len(held.get("covers") or ""),
+            ):
+                held["title"] = entry["title"]
+                held["covers"] = entry.get("covers", held.get("covers"))
+                held["why"] = entry.get("why", held.get("why"))
+            held["reads"] += 1
     # Held to the same bar as a gap. One read proposing "Third-Party API
     # Integration Standards" beside two proposing "Third-Party SaaS Integration
     # Standards" is the model reaching for a name, not the library needing three
@@ -709,7 +820,7 @@ def agree(reads: list[Checked], needed: int, *, titles_needed: int | None = None
     # wording, and the wording is what the customer is going to edit anyway.
     bar = needed if titles_needed is None else titles_needed
     out.suggestions = sorted(
-        (entry for entry in titles.values() if entry["reads"] >= bar),
+        (entry for entry in merged if entry["reads"] >= bar),
         key=lambda entry: (min(entry["sections"]), entry["title"]),
     )
     return out
@@ -976,15 +1087,20 @@ def propose_one(run: dict, design: designs.Design | None = None) -> dict:
         )
         for _ in range(reads)
     ]
-    # Gaps are voted on; wordings are not. See `agree`.
-    checked = agree(found, needed, titles_needed=1)
+    # Neither gaps nor wordings are voted on here. See `agree`.
+    checked = agree(found, needed, titles_needed=1, gaps_needed=1)
     logs.info(
         log,
         "standards proposed",
         runId=run["id"],
         reads=reads,
         needed=needed,
+        # Both bars, because this one line is where the funnel is read from and
+        # "needed" alone no longer says what survived.
+        gapsNeeded=1,
+        titlesNeeded=1,
         eachRead=[len(read.suggestions) for read in found],
+        eachReadGaps=[len(read.gaps) for read in found],
         sections=len(sections),
         gaps=len(checked.gaps),
         suggestions=len(checked.suggestions),
