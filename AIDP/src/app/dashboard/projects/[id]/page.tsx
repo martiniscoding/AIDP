@@ -75,6 +75,7 @@ export default async function ProjectPage({
     ? {
         designRelationship: projectRun.designRelationship ?? "components",
         state: projectRun.state,
+        purpose: projectRun.purpose,
         totalClauses: projectRun.totalClauses,
         completedClauses: projectRun.completedClauses,
         orphaned: projectRun.orphaned,

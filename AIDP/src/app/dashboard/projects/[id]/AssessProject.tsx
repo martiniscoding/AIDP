@@ -10,6 +10,13 @@ import { startProjectAssessment } from "../actions";
 export type ProjectRunSummary = {
   designRelationship: string;
   state: string;
+  /**
+   * What this run was for: "assess" | "propose_standards".
+   *
+   * A proposal judges no clause, so its `totalClauses` is nought by design and
+   * not by accident. See AssessmentRun.purpose.
+   */
+  purpose: string;
   totalClauses: number;
   completedClauses: number;
   orphaned: boolean;
@@ -99,6 +106,12 @@ export function AssessProject({
   const [message, setMessage] = useState<string | null>(null);
 
   const live = run !== null && !run.orphaned && (run.state === "queued" || run.state === "running");
+  // A proposal has no clauses to count and never will: the organisation has no
+  // standards for a clause to come from, which is the whole reason this run was
+  // opened instead of an assessment. "0 of 0 clauses" reads as a run that found
+  // nothing to do, and "0 findings to read" afterwards reads as a design that
+  // passed. Both are the opposite of what happened. See AssessmentRun.purpose.
+  const proposing = run?.purpose === "propose_standards";
   const begin = () =>
     startTransition(async () => {
       const result = await startProjectAssessment(projectId);
@@ -139,10 +152,14 @@ export function AssessProject({
           {live
             ? run.state === "queued"
               ? "Waiting for a worker to pick it up…"
-              : `Assessing — ${run.completedClauses} of ${run.totalClauses} ${run.designRelationship === "alternatives" ? "design-specific requirement checks" : "clauses"}`
+              : proposing
+                ? "Reading the designs for the standards they need…"
+                : `Assessing — ${run.completedClauses} of ${run.totalClauses} ${run.designRelationship === "alternatives" ? "design-specific requirement checks" : "clauses"}`
             : run.state === "complete"
-              ? `Last run: ${run.reported} finding${run.reported === 1 ? "" : "s"} to read` +
-                (run.open > 0 ? `, ${run.open} contradicting a standard` : "")
+              ? proposing
+                ? "Last run proposed a standards library to start from."
+                : `Last run: ${run.reported} finding${run.reported === 1 ? "" : "s"} to read` +
+                  (run.open > 0 ? `, ${run.open} contradicting a standard` : "")
               : run.orphaned
                 ? "The last run never started — its job was lost. Start another."
                 : `Last run failed. ${run.failureReason ?? ""}`.trim()}

@@ -278,6 +278,10 @@ function RunProgress({ run }: { run: NonNullable<RunView> }) {
   });
   const job = live.job;
   const started = live.state === "running";
+  // No clause was judged and none could be — see RunView.purpose. Every count
+  // here would be nought out of nought, which reads as an assessment that found
+  // nothing to do rather than one that was never counting anything.
+  const proposing = run.purpose === "propose_standards";
   // Every clause judged, and the run still working: what is left is coverage,
   // the suggestions and the technology dates.
   const pastClauses =
@@ -322,11 +326,16 @@ function RunProgress({ run }: { run: NonNullable<RunView> }) {
         "It goes back in the queue automatically, and carries on from the last clause it finished.";
       break;
     case "running":
+      // On a proposal the worker's own step is the headline, because it is the
+      // only thing that moves: it reads the design for the standards it needs,
+      // then the technologies, then the improvements. No count ever appears.
       headline = !started
         ? "Picked up by an analysis worker — getting ready"
-        : pastClauses
-          ? "Finishing the report"
-          : "Assessing clause by clause";
+        : proposing
+          ? (job.step ?? "Reading the design for the standards it needs")
+          : pastClauses
+            ? "Finishing the report"
+            : "Assessing clause by clause";
       // Before the first clause the step is the only sign of life, and after the
       // last one it is again: three more passes follow — the parts no standard
       // covers, the suggested improvements, the technology dates — and on a
@@ -343,7 +352,9 @@ function RunProgress({ run }: { run: NonNullable<RunView> }) {
       break;
     default:
       headline = started
-        ? "Assessing clause by clause"
+        ? proposing
+          ? "Reading the design for the standards it needs"
+          : "Assessing clause by clause"
         : "Queued — waiting for an analysis worker to pick this up";
   }
 
@@ -359,8 +370,8 @@ function RunProgress({ run }: { run: NonNullable<RunView> }) {
           {headline}
         </span>
         <span className="text-ink/62 tabular-nums">
-          {started && `${live.completedClauses} / ${live.totalClauses} clauses`}
-          {started && clock !== null && " · "}
+          {started && !proposing && `${live.completedClauses} / ${live.totalClauses} clauses`}
+          {started && !proposing && clock !== null && " · "}
           {clock !== null && <Ticker ms={clock} />}
         </span>
       </div>
@@ -369,7 +380,9 @@ function RunProgress({ run }: { run: NonNullable<RunView> }) {
       {/* No bar while nothing has begun: a bar at 0% claims work has started
           and is going slowly. Moving but uncountable while the worker gets
           ready; counted once clauses are being judged. */}
-      {started ? (
+      {/* A proposal falls through to the indeterminate rail below: there is no
+          denominator to draw, and a determinate bar at nought reads as stuck. */}
+      {started && !proposing ? (
         <div
           role="progressbar"
           aria-label="Clauses assessed"
