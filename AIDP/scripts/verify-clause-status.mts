@@ -21,6 +21,12 @@
  * assumed. No model is called and nothing is paid for.
  */
 import { prisma } from "../src/lib/prisma";
+import {
+  countClauses,
+  countSuspendedClauses,
+  libraryState,
+  type FrameworkSummary,
+} from "../src/lib/ingest/assessment";
 import { setClauseStatus, StatusRefused, libraryForDocument } from "../src/lib/ingest/standards";
 
 let passed = 0;
@@ -81,6 +87,39 @@ const judged = async (documentId: string) => {
        AND cl."status" <> 'suspended'`;
   return Number(rows[0].n);
 };
+
+/**
+ * The same count across a whole framework, which is the grain the app offers
+ * the assess button on.
+ *
+ * `judged` above is per document; `countClauses` is per framework, and the two
+ * have to be compared at the same grain to mean anything. Written out from
+ * `_framework_clauses` for the reason `judged` is — a test that imports the
+ * thing it is testing proves nothing.
+ */
+const judgedInFramework = async (frameworkId: string) => {
+  const rows = await prisma.$queryRaw<{ n: bigint }[]>`
+    SELECT COUNT(*)::bigint AS n
+      FROM "framework_document" fd
+      JOIN "document" d ON d."id" = fd."documentId"
+      JOIN "document_section" s ON s."documentId" = d."id"
+      JOIN "clause" cl ON cl."sectionId" = s."id"
+     WHERE fd."frameworkId" = ${frameworkId}
+       AND cl."supersededById" IS NULL
+       AND cl."status" <> 'suspended'`;
+  return Number(rows[0].n);
+};
+
+/** A summary carrying only the two numbers `libraryState` reads. */
+const summary = (clauseCount: number, suspendedCount: number): FrameworkSummary => ({
+  id: "f",
+  name: "Standards",
+  version: 1,
+  documentCount: 1,
+  clauseCount,
+  suspendedCount,
+  excluded: [],
+});
 
 let clauseId: string | null = null;
 
@@ -145,6 +184,47 @@ try {
   ok("and in place — nothing was superseded", after?.supersededById, null);
 
   ok("the engine stops judging it", await judged(documentId), before - 1);
+
+  // ---- and the number the app offers the assess button on ----------------
+  //
+  // The check above is the worker's SQL. This is what the app believes, and the
+  // two disagreeing is the defect this block exists to keep fixed: countClauses
+  // filtered only on `supersededById`, so a suspended clause still counted. An
+  // organisation that had suspended every clause was therefore offered the
+  // button, had a run created and queued, and the worker then failed it for a
+  // framework with no clauses in it — telling them to ingest a reference
+  // document they had already ingested, and dropping the request into "failed"
+  // rather than leaving it in "ready". Short of that, every run with any clause
+  // suspended aimed its progress bar at a total it could never reach.
+  //
+  // Read from the stored framework rather than through `resolveFramework`,
+  // which would cut a new version as a side effect of a verification run.
+  const framework = await prisma.framework.findFirst({
+    where: { organisationId: admin.organisationId, isBaseline: false, supersededAt: null },
+    orderBy: { version: "desc" },
+    select: { id: true },
+  });
+  if (!framework) {
+    console.log("  note  this organisation has no framework yet; the count check is skipped");
+  } else {
+    ok(
+      "the app counts what the worker judges, not what is merely unsuperseded",
+      await countClauses(framework.id),
+      await judgedInFramework(framework.id),
+    );
+    okay(
+      "and counts the suspension separately, so an empty library can be told from a switched-off one",
+      (await countSuspendedClauses(framework.id)) >= 1,
+      `countSuspendedClauses returned ${await countSuspendedClauses(framework.id)}`,
+    );
+  }
+
+  // The branch those two numbers feed. Pure, so the case that matters most —
+  // every clause suspended — is proven here rather than by switching off a real
+  // customer's whole library and hoping the restore holds.
+  ok("a library with rules in force is assessable", libraryState(summary(12, 3)), "ready");
+  ok("a library nobody has filled in is empty", libraryState(summary(0, 0)), "empty");
+  ok("a library switched off entirely is not", libraryState(summary(0, 12)), "all-suspended");
 
   // ---- the record --------------------------------------------------------
   const changes = await prisma.clauseStatusChange.findMany({

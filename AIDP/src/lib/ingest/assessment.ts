@@ -32,6 +32,17 @@ export type FrameworkSummary = {
   documentCount: number;
   clauseCount: number;
   /**
+   * Live clauses in this framework an administrator has suspended.
+   *
+   * Carried because `clauseCount === 0` has two meanings and they need
+   * different answers: a library nobody has filled in yet, and a library whose
+   * every rule has been set aside. Only the first is a customer who needs
+   * standards proposed to them — telling somebody who has a library and
+   * switched it off that they have none would be the engine arguing with the
+   * customer about their own standards. See `libraryState`.
+   */
+  suspendedCount: number;
+  /**
    * Standards in the library this framework does NOT measure against, and why.
    *
    * Carried so a screen can say so. A framework silently skipping half the
@@ -129,7 +140,10 @@ export async function resolveFramework(organisationId: string): Promise<Framewor
           include: { documents: { select: { documentId: true } } },
         });
 
-  const clauseCount = await countClauses(framework.id);
+  const [clauseCount, suspendedCount] = await Promise.all([
+    countClauses(framework.id),
+    countSuspendedClauses(framework.id),
+  ]);
   const readyIds = new Set(ready.map((d) => d.id));
   return {
     id: framework.id,
@@ -137,6 +151,7 @@ export async function resolveFramework(organisationId: string): Promise<Framewor
     version: framework.version,
     documentCount: framework.documents.length,
     clauseCount,
+    suspendedCount,
     excluded: excluded.map((doc) => ({
       id: doc.id,
       title: doc.title,
@@ -218,6 +233,15 @@ export function describeScope(framework: FrameworkSummary): string {
   return `${scope}. Not measured against: ${titles}${more}.`;
 }
 
+/**
+ * The clauses this framework will actually be judged against.
+ *
+ * Both filters mirror `_framework_clauses` in Workers/aidp/stages/analyse.py,
+ * and they have to: this one number decides whether the assess button is
+ * offered, what total the progress bar counts up to, and how many findings a
+ * project run expects. Where it disagrees with the worker, the worker wins and
+ * the customer is told something untrue on the way there.
+ */
 export async function countClauses(frameworkId: string): Promise<number> {
   return prisma.clause.count({
     where: {
@@ -225,12 +249,89 @@ export async function countClauses(frameworkId: string): Promise<number> {
       // see `_framework_clauses`. Counting superseded clauses here would put a
       // `totalClauses` on the run that the progress bar could never reach.
       supersededById: null,
+      // And only what is still in force. `Clause.status` says it outright — a
+      // suspended clause "is not judged, does not reach a report and does not
+      // count toward a run's clause total" — and this count was the one place
+      // that did not honour it.
+      //
+      // Two failures came out of that. An organisation that had suspended every
+      // clause passed the empty-library gate, had a run created and queued, and
+      // the worker then failed it with "The framework contains no clauses.
+      // Ingest a reference document first." — untrue, since the document is
+      // there and its rules are merely switched off — which also dropped the
+      // request into "failed" rather than leaving it in "ready". Short of that,
+      // every run with any clause suspended aimed its progress bar at a total
+      // it could never reach, which is the bug the comment above this one
+      // describes being fixed for superseded clauses.
+      //
+      // Written as a negation rather than `status: "active"` for the reason
+      // `readClauseStatus` gives: only an explicit suspension takes a clause out
+      // of scope, so an unexpected value is still judged. Matching on "active"
+      // would silently stop measuring against every clause whose status held
+      // anything else, and that is the direction that loses a breach.
+      NOT: { status: "suspended" },
       section: {
         document: { frameworks: { some: { frameworkId } } },
       },
     },
   });
 }
+
+/**
+ * The live clauses in this framework that have been suspended.
+ *
+ * The other half of the count above, and asked for one purpose only: telling
+ * the two empty libraries apart. Matched on the exact value rather than through
+ * `readClauseStatus`, because this is the count that has to be *sure* a
+ * suspension is what it is looking at — an unrecognised status is judged, so it
+ * is not suspended, and reporting it here would misread a typo as a decision.
+ */
+export async function countSuspendedClauses(frameworkId: string): Promise<number> {
+  return prisma.clause.count({
+    where: {
+      supersededById: null,
+      status: "suspended",
+      section: {
+        document: { frameworks: { some: { frameworkId } } },
+      },
+    },
+  });
+}
+
+/**
+ * Whether this framework can be assessed against, and if not, which kind of
+ * nothing it holds.
+ *
+ * Three places ask the question — a design's assess button, a project's, and a
+ * request's — and all three asked it as `clauseCount === 0` with the same
+ * sentence written out beside them. One sentence standing for two different
+ * situations, copied three times, is how the wrong one gets fixed in two places
+ * and left in the third.
+ *
+ *   "ready"         — there is something in force to measure against.
+ *   "empty"         — no standard has been indexed at all. The customer has no
+ *                     library, which is a different problem from a failed
+ *                     assessment and gets a different answer; see the proposal
+ *                     path in Workers/aidp/stages/analyse.py.
+ *   "all-suspended" — the library is there and every clause in it has been set
+ *                     aside. Nothing to measure against, but nothing to propose
+ *                     either: the customer has already said what they require.
+ */
+export type LibraryState = "ready" | "empty" | "all-suspended";
+
+export function libraryState(framework: FrameworkSummary): LibraryState {
+  if (framework.clauseCount > 0) return "ready";
+  return framework.suspendedCount > 0 ? "all-suspended" : "empty";
+}
+
+/** Said wherever an assessment is refused for a library that is switched off. */
+export const ALL_SUSPENDED_MESSAGE =
+  "Every clause in your standards library is suspended, so there is nothing in force to " +
+  "measure against. Reinstate at least one from the library, or remove the standard.";
+
+/** Said wherever an assessment is refused for a library nobody has filled in. */
+export const EMPTY_LIBRARY_MESSAGE =
+  "There are no reference standards indexed yet, so there is nothing to measure against.";
 
 /**
  * Where to find a run's analyse job.
