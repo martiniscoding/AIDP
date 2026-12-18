@@ -428,7 +428,7 @@ export function IntakeWizard({
           <div className="grid gap-4 sm:grid-cols-2">
             {/* First in the step, and deliberately. The answers below describe
                 the architecture in words; this is the architecture. Somebody
-                who has a diagram to hand should not have to read four
+                who has a diagram to hand should not have to read the
                 questions before finding out where it goes. */}
             <RequestDesigns
               requestId={form.id}
@@ -474,50 +474,13 @@ export function IntakeWizard({
               detailLabel="Which one?"
               onDetail={(v) => set("replacedTechnologyComponentName", v)}
             />
-            <div className="sm:col-span-2">
-              <Text
-                label="Integration points and external systems"
-                rows={3}
-                value={form.integrationPoints}
-                onChange={(v) => set("integrationPoints", v)}
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <Text
-                label="Authentication and authorisation"
-                hint="How people and services sign in, and what they are allowed to do."
-                rows={3}
-                value={form.authMechanism}
-                onChange={(v) => set("authMechanism", v)}
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <Text
-                label="Data stores used"
-                rows={3}
-                value={form.dataStores}
-                onChange={(v) => set("dataStores", v)}
-              />
-            </div>
-            <Text
-              label="Data classification"
-              value={form.dataClassification}
-              onChange={(v) => set("dataClassification", v)}
-              placeholder="Confidential"
-            />
-            <YesNo
-              label="Is new or duplicated data storage introduced?"
-              value={form.newOrDuplicatedStorage}
-              onChange={(v) => set("newOrDuplicatedStorage", v)}
-            />
-            <div className="sm:col-span-2">
-              <Text
-                label="Hosting and deployment environment"
-                rows={2}
-                value={form.hostingEnvironment}
-                onChange={(v) => set("hostingEnvironment", v)}
-              />
-            </div>
+            {/* The integration points, the authentication mechanism, the data
+                stores and their classification, the new-or-duplicated-storage
+                question and the hosting environment were asked here and are
+                not any more. They are facts the attached designs already
+                state, and asking their author to retype them is the data entry
+                this product exists to remove. The columns stay on the row so
+                requests answered before this still render what they said. */}
           </div>
         )}
 

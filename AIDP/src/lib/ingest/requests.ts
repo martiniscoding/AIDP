@@ -709,14 +709,17 @@ export async function updateRequest(
 }
 
 /** The fields a submission has to carry, beyond a title. Group A and B of the
- *  brief's intake model, and then either a diagram or the whole of Group C. */
+ *  brief's intake model, and then either a diagram or the whole of Group C.
+ *
+ *  Five of the six have gone: the integration points, the authentication
+ *  mechanism, the data stores, their classification and the hosting
+ *  environment are no longer asked for in the wizard, so they can no longer
+ *  gate a submission — a question nobody is shown must never be a reason
+ *  somebody cannot submit. The technologies are still asked and still gate.
+ *  The removed columns stay on the row and keep whatever earlier requests
+ *  answered; see the note in IntakeWizard.tsx. */
 const GROUP_C: { field: keyof RenderableRequest; label: string }[] = [
   { field: "technologies", label: "the technologies and platforms used" },
-  { field: "integrationPoints", label: "the integration points" },
-  { field: "authMechanism", label: "the authentication and authorisation mechanism" },
-  { field: "dataStores", label: "the data stores used" },
-  { field: "dataClassification", label: "the data classification" },
-  { field: "hostingEnvironment", label: "the hosting and deployment environment" },
 ];
 
 type Submittable = RenderableRequest & { diagramDocumentId: string | null };

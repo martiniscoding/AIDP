@@ -228,16 +228,18 @@ export function renderRequest(request: RenderableRequest): Promise<Buffer> {
     ]),
     ...section("4.2 Integration Points", 2, [request.integrationPoints]),
     ...section("4.3 Authentication and Authorisation", 2, [request.authMechanism]),
+    // The new-or-duplicated-storage question used to be written out here.
+    // `answer` renders a false as "…: no.", which is a sentence, so the moment
+    // the wizard stopped asking the question this section would have carried a
+    // flat denial on behalf of somebody who was never asked — into the very
+    // document the engine then assesses. The other four sections here write
+    // nothing when their field is blank (see `section`), so they need no such
+    // treatment and still render for requests answered before the change.
     ...section("4.4 Data Stores and Classification", 2, [
       request.dataStores,
       request.dataClassification
         ? `The data is classified ${request.dataClassification}.`
         : "",
-      answer(
-        "New or duplicated data storage is introduced",
-        request.newOrDuplicatedStorage,
-        "",
-      ),
     ]),
     ...section("4.5 Hosting and Deployment", 2, [request.hostingEnvironment]),
   ];

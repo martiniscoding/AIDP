@@ -232,7 +232,10 @@ try {
   const before = await read();
   ok(
     "it is not submittable yet",
-    whatIsMissing({ ...before, estimatedCost: null }).length > 0,
+    // Group C is one field now — the technologies — and this draft filled it in
+    // further up, so the blank that has to block is spelled out rather than
+    // relied on. What is being checked is the gate, not this draft's state.
+    whatIsMissing({ ...before, estimatedCost: null, technologies: [] }).length > 0,
   );
 
   await updateRequest(requestor, id, {

@@ -10,16 +10,19 @@
  *
  * ## Why this is a short list and not Group C
  *
- * Group C has eleven fields. Six of them are what a design document actually
- * states — the technologies, the integrations, the authentication, the data
- * stores and their classification, where it is hosted — and those are the six
- * the submission gate blocks on. The rest are yes/no questions about the
- * *change*, not about the architecture: whether a component is new to the
- * organisation, whether an existing one is being retired. A design says what it
- * uses; whether that is new here is a fact about the estate, which no design
- * document contains.
+ * Group C used to ask eleven things, six of which a design document actually
+ * states. Five of those six — the integrations, the authentication, the data
+ * stores and their classification, where it is hosted — are no longer asked at
+ * all, so there is nothing left to propose them into and they have gone from
+ * here too. The technologies are still asked, and still the one descriptive
+ * answer the submission gate blocks on.
  *
- * Four of those questions are included all the same, because a design often
+ * What remains beside it are yes/no questions about the *change*, not about the
+ * architecture: whether a component is new to the organisation, whether an
+ * existing one is being retired. A design says what it uses; whether that is
+ * new here is a fact about the estate, which no design document contains.
+ *
+ * Three of those questions are included all the same, because a design often
  * does say it outright — "replaces the Kong 2.8 cluster" — and under one rule:
  *
  * **A yes/no answer is only ever proposed as "yes".** Never as "no". A design
@@ -34,14 +37,8 @@
 /** A field a reading may propose, and how it is stored. */
 export type ReadableField =
   | "technologies"
-  | "integrationPoints"
-  | "authMechanism"
-  | "dataStores"
-  | "dataClassification"
-  | "hostingEnvironment"
   | "newTechnologyComponent"
   | "replacesTechnologyComponent"
-  | "newOrDuplicatedStorage"
   | "newApplicationStandard";
 
 export type FieldShape = "list" | "text" | "yes";
@@ -66,41 +63,6 @@ export const READABLE: Record<
       "every technology, platform, framework, database, broker, runtime and cloud " +
       "service the design says the solution is built on or runs on",
   },
-  integrationPoints: {
-    label: "Integration points and external systems",
-    shape: "text",
-    looksFor:
-      "the external systems this solution talks to and how — the interfaces, APIs, " +
-      "file transfers, queues and third parties named in the design",
-  },
-  authMechanism: {
-    label: "Authentication and authorisation",
-    shape: "text",
-    looksFor:
-      "how people and services are authenticated and what controls what they may do — " +
-      "the protocol, the identity provider, the roles or scopes the design names",
-  },
-  dataStores: {
-    label: "Data stores used",
-    shape: "text",
-    looksFor:
-      "where the solution keeps data — the databases, caches, object stores, queues " +
-      "and file shares the design names, and what each holds",
-  },
-  dataClassification: {
-    label: "Data classification",
-    shape: "text",
-    looksFor:
-      "the sensitivity the design gives the data it handles, in the organisation's own " +
-      "words (for example Public, Internal, Confidential, Restricted, PII, cardholder data)",
-  },
-  hostingEnvironment: {
-    label: "Hosting and deployment environment",
-    shape: "text",
-    looksFor:
-      "where this runs and how it is deployed — the cloud, region, account, cluster, " +
-      "data centre or tenancy the design names",
-  },
   newTechnologyComponent: {
     label: "A new technology component is introduced",
     shape: "yes",
@@ -116,13 +78,6 @@ export const READABLE: Record<
     looksFor:
       "a statement that the design replaces, retires, decommissions or migrates off an " +
       "existing technology or component",
-  },
-  newOrDuplicatedStorage: {
-    label: "New or duplicated data storage is introduced",
-    shape: "yes",
-    looksFor:
-      "a statement that the design stands up a new data store, or holds a second copy " +
-      "of data that already lives somewhere else",
   },
   newApplicationStandard: {
     label: "A new standard is introduced",

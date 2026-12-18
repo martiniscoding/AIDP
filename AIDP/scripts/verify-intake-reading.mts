@@ -150,7 +150,7 @@ async function main() {
   let missing = whatIsMissing({ ...now, diagramDocumentId: null });
   ok(
     "every Group C field blocks the submission",
-    missing.length === 6 && missing.every((item) => item.startsWith("the ")),
+    missing.length === 1 && missing.every((item) => item.startsWith("the ")),
     missing,
   );
 
@@ -168,7 +168,7 @@ async function main() {
 
   ok(
     "what the submission goes in without is still named",
-    unanswered(now).length === 6,
+    unanswered(now).length === 1,
     unanswered(now).map((item) => item.field),
   );
 
@@ -224,7 +224,10 @@ async function main() {
     now.diagramDocumentId,
   );
   missing = whatIsMissing({ ...now, diagramDocumentId: diagramOf(now, [other.id]) });
-  ok("so Group C blocks again", missing.length === 6, missing);
+  // One field, not six: the integration points, the authentication mechanism,
+  // the data stores, their classification and the hosting environment are no
+  // longer asked for, so the technologies are all that is left to block on.
+  ok("so Group C blocks again", missing.length === 1, missing);
 
   console.log("\na reading proposes, and accepting writes the answer");
 
@@ -259,13 +262,17 @@ async function main() {
           quote: "A React single-page application over a Node.js API.",
         },
         {
-          field: "dataClassification",
-          value: "Confidential",
+          // A "yes" that carries no companion detail, which is the other half
+          // of the yes/no shape. The text shape has no field left to test:
+          // every readable text answer was a question the wizard has stopped
+          // asking.
+          field: "newApplicationStandard",
+          value: "",
           documentId: other.id,
           documentTitle: other.title,
-          section: "2 Data",
+          section: "2 Approach",
           page: 2,
-          quote: "All customer records are classified Confidential.",
+          quote: "This proposes an event-sourcing pattern we have no standard for.",
         },
         {
           field: "replacesTechnologyComponent",
@@ -279,11 +286,11 @@ async function main() {
         {
           // No quote: dropped on the way out, because a proposal nobody can
           // check against the design is one a requestor would wave through.
-          field: "hostingEnvironment",
-          value: "AWS eu-west-1",
+          field: "newTechnologyComponent",
+          value: "Kafka",
           documentId: other.id,
           documentTitle: other.title,
-          section: "3 Hosting",
+          section: "3 Platform",
           page: 3,
           quote: "   ",
         },
@@ -302,7 +309,7 @@ async function main() {
 
   await acceptProposals(access, requestId, [
     "technologies",
-    "dataClassification",
+    "newApplicationStandard",
     "replacesTechnologyComponent",
   ]);
   now = await draft();
@@ -312,7 +319,11 @@ async function main() {
     JSON.stringify(now.technologies) === JSON.stringify(["React", "Node.js"]),
     now.technologies,
   );
-  ok("a text answer is written", now.dataClassification === "Confidential");
+  ok(
+    "a yes/no answer with no detail sets just the flag",
+    now.newApplicationStandard === true,
+    now.newApplicationStandard,
+  );
   ok(
     "a yes/no answer sets the flag and its detail",
     now.replacesTechnologyComponent === true &&
@@ -327,12 +338,13 @@ async function main() {
     view?.acceptedFields,
   );
 
-  // Two of the three accepted answers are Group C fields the gate counts;
-  // `replacesTechnologyComponent` is a yes/no about the change rather than one
-  // of the six the submission is measured for.
+  // One of the three accepted answers is a Group C field the gate counts, and
+  // it is now the only one there is: the other two are yes/no questions about
+  // the change rather than the descriptive answer the submission is measured
+  // for. Accepting it leaves nothing blank.
   ok(
-    "and the submission now goes in with two fewer blanks",
-    unanswered(now).length === 4,
+    "and the submission now goes in with no blanks left",
+    unanswered(now).length === 0,
     unanswered(now).map((item) => item.field),
   );
 
@@ -346,7 +358,9 @@ async function main() {
 
   await refused(
     "a field that was never proposed cannot be accepted",
-    () => acceptProposals(access, requestId, ["authMechanism"]),
+    // Seeded above, but dropped on the way out for want of a quote — so from
+    // the screen's point of view it was never proposed at all.
+    () => acceptProposals(access, requestId, ["newTechnologyComponent"]),
     /no longer in this reading/i,
   );
   await refused(
