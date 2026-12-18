@@ -71,7 +71,10 @@ export type Draft = {
 };
 
 const STEPS = [
-  { label: "Request", blurb: "Who is asking, and when it starts." },
+  {
+    label: "Project Details",
+    blurb: "Who is asking, when it starts, and which parts of the business it touches.",
+  },
   { label: "Solution", blurb: "The problem, and what is being built." },
   {
     label: "Architecture",
@@ -83,7 +86,12 @@ const STEPS = [
 /** Which fields each step owns. The step sends exactly these and nothing else,
  *  which is what makes a per-step save safe. */
 const FIELDS: readonly (readonly (keyof Draft)[])[] = [
-  ["title", "summary", "team", "plannedStart"],
+  // `linesOfBusiness` sits here rather than with the impact answers it feeds.
+  // Which parts of the business a change touches is something the requestor
+  // knows while they are naming the work, not a figure they have to go and
+  // look up — and the Business Impact criterion reads it off the row wherever
+  // the form collected it.
+  ["title", "summary", "team", "plannedStart", "linesOfBusiness"],
   ["problemStatement", "solutionOverview"],
   [
     "technologies",
@@ -102,7 +110,6 @@ const FIELDS: readonly (readonly (keyof Draft)[])[] = [
     "estimatedCost",
     "newLicenceRequired",
     "newLicenceVendor",
-    "linesOfBusiness",
     "newBusinessCapability",
     "regulatoryImpact",
     "regulatoryImpactDetail",
@@ -402,6 +409,15 @@ export function IntakeWizard({
               value={form.plannedStart}
               onChange={(v) => set("plannedStart", v)}
             />
+            <div className="sm:col-span-2">
+              <Text
+                label="Lines of business affected"
+                hint="Separated by commas."
+                value={form.linesOfBusiness.join(", ")}
+                onChange={(v) => set("linesOfBusiness", v.split(",").map((t) => t.trim()))}
+                placeholder="Retail, Wholesale"
+              />
+            </div>
           </div>
         )}
 
@@ -501,15 +517,6 @@ export function IntakeWizard({
               detailLabel="Which vendor?"
               onDetail={(v) => set("newLicenceVendor", v)}
             />
-            <div className="sm:col-span-2">
-              <Text
-                label="Lines of business affected"
-                hint="Separated by commas."
-                value={form.linesOfBusiness.join(", ")}
-                onChange={(v) => set("linesOfBusiness", v.split(",").map((t) => t.trim()))}
-                placeholder="Retail, Wholesale"
-              />
-            </div>
             <YesNo
               label="Is a new business capability introduced?"
               value={form.newBusinessCapability}
